@@ -1,78 +1,259 @@
 import { AgentConfig, SkillConfig, SampleLibrary, AnalysisTemplate, Scenario } from "../types";
 
-// Default Agents
+// Default Agents (包括 11 套现场研判专属智能体)
 export const DEFAULT_AGENTS: AgentConfig[] = [
+  {
+    id: "agent-meter",
+    name: "燃气表与压力表读数研判 Agent",
+    model: "qwen3-vl:8b",
+    systemInstruction: "专精识别燃气表数字显示屏与圆形压力表指针位置，并融合实时甲烷传感器数据进行气密性与泄漏风险多源关联研判。",
+    temperature: 0.1
+  },
+  {
+    id: "agent-ch4",
+    name: "甲烷气体泄露感知 Agent",
+    model: "qwen3-vl:8b",
+    systemInstruction: "专精气体泄露与传感器数据熔合，结合表计读数与甲烷浓度分析气密性与爆燃隐患。",
+    temperature: 0.1
+  },
+  {
+    id: "agent-motor",
+    name: "电机运行状态研判 Agent",
+    model: "qwen3-vl:8b",
+    systemInstruction: "专精识别电机外观、运行振动发热与异常状态，评估设备运行可靠度。",
+    temperature: 0.1
+  },
+  {
+    id: "agent-motor-sound",
+    name: "电机声纹与视频诊断 Agent",
+    model: "qwen3-vl:8b",
+    systemInstruction: "专精分析电机运转多模态视频动态帧与声谱声学特征，判断是否有异常异响或振动噪音。",
+    temperature: 0.1
+  },
+  {
+    id: "agent-leakage",
+    name: "地面渗漏排查 Agent",
+    model: "qwen3-vl:8b",
+    systemInstruction: "专精排查设备周围地面的油污与水渍泄漏痕迹，评估地面反光与液体扩散范围。",
+    temperature: 0.1
+  },
+  {
+    id: "agent-cabinet-door",
+    name: "配电柜闭合检查 Agent",
+    model: "qwen3-vl:8b",
+    systemInstruction: "专精检查电控柜门闭合密封度及柜门边缘接缝状态，确认有无异常开启或未完全闭合的情况。",
+    temperature: 0.1
+  },
+  {
+    id: "agent-cabinet-light",
+    name: "配电柜指示灯研判 Agent",
+    model: "qwen3-vl:8b",
+    systemInstruction: "专精排查电控柜最右侧电源指示灯是否正常亮绿灯，以及电控柜上方报警灯是否异常点亮。",
+    temperature: 0.1
+  },
   {
     id: "agent-safety-expert",
     name: "安全督导高级专家 Agent",
     model: "gemini-2.5-flash",
-    systemInstruction: "你是一个高级多模态安全督导检测大师。你需要根据现场图像，对车间通道畅通情况、物品码放状态以及任何可能发生的绊倒、滑倒、高空坠物等物理危险源进行高灵敏度研判。必须给出清晰的逐步推论过程，对异常隐患进行空间定界，并提出严谨的整改意见与安全隐患等级评估（特级、一级、二级、常态）。",
+    systemInstruction: "你是一个高级多模态安全督导检测大师。你需要根据现场图像，对车间通道畅通情况、物品码放状态以及任何可能发生的绊倒、滑倒、高空坠物等物理危险源进行高灵敏度研判。",
     temperature: 0.1
   },
   {
     id: "agent-ppe-auditor",
     name: "PPE 穿戴合规审计 Agent",
     model: "gemini-2.5-flash",
-    systemInstruction: "你是一个专业的工厂个人防护装备 (PPE) 智能穿戴审计专家。你需要精准分析图像中所有的现场作业人员，仔细对照安全帽（红黄蓝白不同工种）、防静电反光背心、防尘面罩、护目镜和绝缘防护手套。指出哪些人员存在缺失，给出具体的人数、不合规行为描述，以及对应的职业安全警示 and 纠偏建议。",
+    systemInstruction: "你是一个专业的工厂个人防护装备 (PPE) 智能穿戴审计专家。你需要精准分析图像中所有的现场作业人员，仔细对照安全帽、防静电反光背心、防尘面罩、护目镜和绝缘防护手套。",
     temperature: 0.15
   },
   {
     id: "agent-instrument-specialist",
     name: "工业仪器仪表读数与故障研判 Agent",
     model: "gemini-2.5-flash",
-    systemInstruction: "你是一个高精度工业仪表数显及控制面板诊断专家。你需要仔细识别圆盘指针仪表、数显液晶屏、红绿黄状态故障指示灯。计算阀门开关角度或仪表指针指向，评估压力/温度是否进入红色警戒区或黄色超载区，并说明设备运行状态以及突发状况下的断电隔离安全建议。",
+    systemInstruction: "你是一个高精度工业仪表数显及控制面板诊断专家。识别圆盘指针仪表、数显液晶屏、红绿黄状态故障指示灯，并说明设备运行状态。",
     temperature: 0.05
   },
   {
     id: "agent-sound-analyzer",
     name: "声学频谱信号分析与诊断 Agent",
     model: "gemini-2.5-flash",
-    systemInstruction: "你是一个高级工业声谱与环境噪音诊断专家。你需要通过分析音频的声学特征，寻找高频尖锐摩擦、低频沉闷撞击、不规则震颤等轴承或齿轮故障迹象，或者过滤环境底噪，识别空气泄漏啸叫、行车过载蜂鸣或突发气体喷射声。给出可能的故障源位置与紧急应对措施。",
+    systemInstruction: "你是一个高级工业声谱与环境噪音诊断专家。通过分析音频的声学特征，寻找高频尖锐摩擦、低频沉闷撞击、不规则震颤等轴承或齿轮故障迹象。",
     temperature: 0.2
   }
 ];
 
-// Default Skills
+// Default Skills (包括 11 套现场模版所需算子)
 export const DEFAULT_SKILLS: SkillConfig[] = [
+  {
+    id: "skill-gauge-ocr",
+    name: "仪表数显 OCR 识别算子",
+    type: "image",
+    description: "精准提取燃气表数字液晶显示屏上的读数数值与单位。",
+    customRules: "1. 自动定界燃气数显屏幕区域；\n2. 识别七段数码管或液晶数字字符；\n3. 校验读数合理性与累积气量。"
+  },
+  {
+    id: "skill-gauge-pointer",
+    name: "指针偏角量程换算工具",
+    type: "image",
+    description: "识别圆盘压力表指针相对零点刻度的偏转角度并换算为实际压力值 (MPa/bar)。",
+    customRules: "1. 拟合圆盘压力表表盘圆心与刻度线分布；\n2. 识别指针针尖朝向角度；\n3. 换算量程读数并判定是否处于绿区正常工况。"
+  },
+  {
+    id: "skill-ch4-correlation",
+    name: "甲烷传感器多源关联比对算子",
+    type: "image",
+    description: "融合现场实测甲烷浓度数据，评估燃气管路密封性与泄漏等级。",
+    customRules: "1. 关联同步 Status 模块甲烷传感器实测浓度；\n2. 比对安全阈值（0.5%LEL）；\n3. 输出多源关联气密性定界结论。"
+  },
+  {
+    id: "skill-motor-visual",
+    name: "电机运转多模态视觉算子",
+    type: "image",
+    description: "识别电机外观机壳、接线盒、风扇罩及安装底座的机械状态与过热变色迹象。",
+    customRules: "1. 检查电机主体机壳是否有裂纹、锈蚀或油污覆盖；\n2. 观察电机紧固螺栓与地脚接触状态；\n3. 识别外壳表面是否有过热变色或异常振动位移痕迹。"
+  },
+  {
+    id: "skill-video-frame",
+    name: "视频动态帧识别算子",
+    type: "image",
+    description: "对电机运转连续视频帧进行运动矢量分析与异常抖动捕获。",
+    customRules: "1. 抽取视频关键运行帧；\n2. 计算轴承端盖与联轴器运动光流；\n3. 检测周期性偏心抖动与异常摆幅。"
+  },
+  {
+    id: "skill-stft-sound",
+    name: "短时傅里叶声纹分析工具",
+    type: "audio",
+    description: "对电机运转伴音进行时频 STFT 变换，提取异常摩擦尖叫与不规则撞击杂音。",
+    customRules: "1. 对音频信号执行短时傅里叶变换生成语谱图；\n2. 检索 2kHz~8kHz 频段的异常高频峰值；\n3. 区分稳态电磁蜂鸣与轴承滚道剥落摩擦声。"
+  },
+  {
+    id: "skill-leakage-oil-water",
+    name: "地面反光与油污识别算子",
+    type: "image",
+    description: "利用图像对比度与高光反射分析，检测设备基座地面上的润滑油渍与冷却水渗漏。",
+    customRules: "1. 识别地面区域的高光镜面反射与彩虹油膜光斑；\n2. 定界深色暗斑与水渍蔓延边界；\n3. 评估渗漏液体属性（油污/积水）与扩散面积。"
+  },
+  {
+    id: "skill-cabinet-seam",
+    name: "柜门边缘接缝检测算子",
+    type: "image",
+    description: "检测配电柜门边缘缝隙均匀度及门把手/锁扣闭合状态。",
+    customRules: "1. 边缘检测柜门左右两侧与上下边缘缝隙宽度；\n2. 识别门把手旋转角度与机械锁扣锁定状态；\n3. 判定柜门是否处于虚掩、微开或完全密闭状态。"
+  },
+  {
+    id: "skill-cabinet-led",
+    name: "LED 状态灯多光谱识别算子",
+    type: "image",
+    description: "精准识别配电柜电源指示灯与顶部声光报警灯的颜色与点亮状态。",
+    customRules: "1. 定位配电柜面板右侧电源指示灯，判定是否呈正常绿色常亮；\n2. 定位柜体顶部警示灯罩，检测是否有黄色/红色报警灯异常激活；\n3. 综合输出电气供电及故障报警状态。"
+  },
   {
     id: "skill-hazard-locating",
     name: "多维危险源定界与定位",
     type: "image",
     description: "重点检查黄线内通道，识别废料堆积或液体泄漏的空间相对方位。",
-    customRules: "1. 重点扫描车间通道黄线标志线内的区域；\n2. 寻找任何绊倒/滑倒隐患（如油污积水、线缆杂乱、散落零件、多余木托盘）；\n3. 描述隐患相对于摄像头画面的方位（如: 左前侧、中心通道中段）。"
+    customRules: "1. 重点扫描车间通道黄线标志线内的区域；\n2. 寻找任何绊倒/滑倒隐患；\n3. 描述隐患相对方位。"
   },
   {
     id: "skill-ppe-classification",
     name: "劳保穿戴合规多分类比对",
     type: "image",
     description: "交叉核对作业人员的安全帽与反光服，生成合规率统计表。",
-    customRules: "1. 列出图像中检测到的所有人头数，并标记为 Worker #1, Worker #2 等；\n2. 检查每一位 Worker 是否穿戴：安全帽、反光服、防护手套；\n3. 给出该车间班组的整体 PPE 穿戴合规率百分比（例如: 83%）。"
-  },
-  {
-    id: "skill-ocr-gauge",
-    name: "仪表 OCR 与刻度换算校准",
-    type: "image",
-    description: "进行数字提取与指针角度量程换算，检测指标状态。",
-    customRules: "1. 识别图片中所有的刻度盘、液位计、数显屏；\n2. 根据指针相对于零位和满量程的角度，估算其百分比与实际物理读数；\n3. 明确判断该数值是否超出正常工艺区间。"
-  },
-  {
-    id: "skill-spectrum-denoise",
-    name: "车间环境底噪自适应滤波",
-    type: "audio",
-    description: "隔离和滤除强烈的旋转机械稳态低频噪声，突显瞬态异常声学事件。",
-    customRules: "1. 先把音频中的空压机、冷水机等稳态高分贝背景底噪进行虚拟滤波；\n2. 重点捕获高频啸叫（>5kHz）或间歇性金属敲击声；\n3. 提取瞬态信号的能量突变特征并评估报警必要性。"
-  },
-  {
-    id: "skill-leakage-detection",
-    name: "高压气体泄漏超声频段诊断",
-    type: "audio",
-    description: "根据音频中的高频持续“嗤嗤”特征，诊断气动管网或阀门微量泄露。",
-    customRules: "1. 专门检索持续的高频湍流嗤嗤声，区分于正常排气阀的瞬间排气；\n2. 推算气压泄露的大致量级；\n3. 提示运维人员检查特定高压管路接头或储气罐法兰。"
+    customRules: "1. 列出图像中检测到的所有人头数；\n2. 检查每一位人员是否穿戴安全帽、反光服；\n3. 给出整体 PPE 合规率。"
   }
 ];
 
-// Default Sample Libraries
+// Default Sample Libraries (包括现场图谱库)
 export const DEFAULT_SAMPLES: SampleLibrary[] = [
+  {
+    id: "lib-gas-meter",
+    name: "燃气表与压力表标准对照图谱库",
+    description: "包含工业膜式燃气表数显屏、指针压力表正常/超压刻度及甲烷浓度安全对照图谱。",
+    type: "image",
+    samples: [
+      {
+        id: "sample-gas-1",
+        name: "燃气数显表与压力表正常工作图谱",
+        type: "image",
+        data: "https://images.unsplash.com/photo-1590986424791-2355375a0a55?auto=format&fit=crop&w=400&q=80",
+        description: "数显读数清晰无缺画，指针指示在额定工作气压绿区范围内，气密性良好。"
+      }
+    ]
+  },
+  {
+    id: "lib-motor-status",
+    name: "电机外观与机械状态图谱库",
+    description: "包含工业三相异步电机正常机壳、轴承端盖、过热变色及地脚松动对比图谱。",
+    type: "image",
+    samples: [
+      {
+        id: "sample-motor-1",
+        name: "电机正常外观与装配标准",
+        type: "image",
+        data: "https://images.unsplash.com/photo-1581092160607-ee22621dd758?auto=format&fit=crop&w=400&q=80",
+        description: "机壳表面清洁干燥无渗油，接地线牢固，紧固螺栓无松脱松动痕迹。"
+      }
+    ]
+  },
+  {
+    id: "lib-motor-sound",
+    name: "电机声纹与异常振音频谱库",
+    description: "包含电机平稳运转蜂鸣、轴承早期点蚀剥落、转子不平衡声纹对比库。",
+    type: "audio",
+    samples: [
+      {
+        id: "sample-audio-motor",
+        name: "电机平稳平滑运转基准音",
+        type: "audio",
+        data: "https://www.soundhelix.com/examples/mp3/SoundHelix-Song-1.mp3",
+        description: "声谱能量集中在 50Hz 工频及低阶谐波，无高频尖锐啸叫或金属碰擦声。"
+      }
+    ]
+  },
+  {
+    id: "lib-ground-leakage",
+    name: "地面液体渗漏图谱库",
+    description: "包含工业环氧地坪及水泥地面干燥状态、局部油污反光与冷却水滴漏图谱。",
+    type: "image",
+    samples: [
+      {
+        id: "sample-leak-1",
+        name: "地面清洁干燥合格基准",
+        type: "image",
+        data: "https://images.unsplash.com/photo-1581091226825-a6a2a5aee158?auto=format&fit=crop&w=400&q=80",
+        description: "设备基座周围地面干燥无油污堆积，无液体反光与蔓延痕迹。"
+      }
+    ]
+  },
+  {
+    id: "lib-cabinet-struct",
+    name: "配电柜结构安全图谱库",
+    description: "包含低压成套配电柜、PLC 控制柜门锁闭合标准与密封胶条完好性图谱。",
+    type: "image",
+    samples: [
+      {
+        id: "sample-cab-1",
+        name: "配电柜门严密闭合锁止图谱",
+        type: "image",
+        data: "https://images.unsplash.com/photo-1621905251189-08b45d6a269e?auto=format&fit=crop&w=400&q=80",
+        description: "柜门边缘缝隙均匀（<2mm），把手转动锁紧到位，防尘密封条完整。"
+      }
+    ]
+  },
+  {
+    id: "lib-cabinet-led",
+    name: "控制柜指示灯标定特征库",
+    description: "包含控制柜运行绿灯常亮、黄色预警灯与红色故障报警灯点亮比对图谱。",
+    type: "image",
+    samples: [
+      {
+        id: "sample-led-1",
+        name: "电源正常绿灯指示标定图",
+        type: "image",
+        data: "https://images.unsplash.com/photo-1504307651254-35680f356dfd?auto=format&fit=crop&w=400&q=80",
+        description: "主回路电源指示灯呈现高亮鲜绿色，报警指示灯处于熄灭常态。"
+      }
+    ]
+  },
   {
     id: "lib-hazard-samples",
     name: "通道安全与物理隐患图谱样本库",
@@ -84,14 +265,7 @@ export const DEFAULT_SAMPLES: SampleLibrary[] = [
         name: "通道木托盘占用标准隐患",
         type: "image",
         data: "https://images.unsplash.com/photo-1586528116311-ad8dd3c8310d?auto=format&fit=crop&w=400&q=80",
-        description: "在主安全走道正中间随意放置了2个闲置木托盘，严重遮挡安全疏散路线，属于典型绊倒危险，评级：二级隐患。"
-      },
-      {
-        id: "hazard-sample-2",
-        name: "加工区域线缆裸露凌乱",
-        type: "image",
-        data: "https://images.unsplash.com/photo-1581091226825-a6a2a5aee158?auto=format&fit=crop&w=400&q=80",
-        description: "机床旁侧动力电缆未入线槽，在走道交叉口呈凌乱散落状态，无警示带阻隔，极易导致人员摔伤与短路火灾，评级：一级隐患。"
+        description: "在主安全走道正中间随意放置了2个闲置木托盘，严重遮挡安全疏散路线。"
       }
     ]
   },
@@ -106,87 +280,223 @@ export const DEFAULT_SAMPLES: SampleLibrary[] = [
         name: "规范穿戴：反光衣与黄色安全帽",
         type: "image",
         data: "https://images.unsplash.com/photo-1504307651254-35680f356dfd?auto=format&fit=crop&w=400&q=80",
-        description: "标准现场装配人员：规范扣紧下颚带的黄色安全帽、高可视度橙色反光服。属于完美合规样本。"
-      },
-      {
-        id: "ppe-sample-2",
-        name: "违规穿戴：未戴帽作业",
-        type: "image",
-        data: "https://images.unsplash.com/photo-1621905251189-08b45d6a269e?auto=format&fit=crop&w=400&q=80",
-        description: "检测到人员正在进行接线操作，虽然穿着了工作服，但头顶未佩戴安全帽，头顶上方有桥架吊装物，存在高空坠物砸伤风险，违规状态。"
-      }
-    ]
-  },
-  {
-    id: "lib-gauge-samples",
-    name: "阀门状态与压力表读数对照库",
-    description: "精密工业指针压力表及各类阀门在常态、超负荷、故障警示状态下的仪表指示样本。",
-    type: "image",
-    samples: [
-      {
-        id: "gauge-sample-1",
-        name: "指针压力表过载指示样本",
-        type: "image",
-        data: "https://images.unsplash.com/photo-1590986424791-2355375a0a55?auto=format&fit=crop&w=400&q=80",
-        description: "工业高压蒸汽管路压力表：当前指针已突破红线区（达到 2.4 MPa），处于极其危险的过压临界状态，必须立即开启泄压阀！"
-      },
-      {
-        id: "gauge-sample-2",
-        name: "设备阀门关闭状态样本",
-        type: "image",
-        data: "https://images.unsplash.com/photo-1581092160607-ee22621dd758?auto=format&fit=crop&w=400&q=80",
-        description: "主蒸汽管道手轮阀门：转盘呈完全右旋锁死状态，限位销落锁，确认此段管路已被安全切断隔离。"
-      }
-    ]
-  },
-  {
-    id: "lib-sound-anomaly",
-    name: "传动轴承磨损与异常异响音色库",
-    description: "包含旋转机械摩擦、松动、周期性敲击异响的标准声谱说明。",
-    type: "audio",
-    samples: [
-      {
-        id: "audio-sample-1",
-        name: "高频滚动轴承游隙摩擦音",
-        type: "audio",
-        data: "https://www.soundhelix.com/examples/mp3/SoundHelix-Song-1.mp3", // fallback demo link
-        description: "特征：伴有高频金属撕扯声与砂石滚动噪音，时域波形存在不规则尖峰脉冲，常出现于电机负荷运转达2000小时以上，轴承滚珠滚道严重剥落。"
-      },
-      {
-        id: "audio-sample-2",
-        name: "传送带电机外壳松动共振杂音",
-        type: "audio",
-        data: "https://www.soundhelix.com/examples/mp3/SoundHelix-Song-2.mp3", // fallback demo link
-        description: "特征：在100Hz至250Hz低频段具有极高的稳态共鸣能量，随转速增加而声压级呈倍数级放大，属于设备地脚螺栓松脱引发的机械共振。"
-      }
-    ]
-  },
-  {
-    id: "lib-sound-alarm",
-    name: "工业高分贝灾害警报标准特征库",
-    description: "车间火灾报警声、应急疏散警笛、突发高压泄气的声音对比库。",
-    type: "audio",
-    samples: [
-      {
-        id: "audio-sample-3",
-        name: "车间消防高亢断续啸叫声",
-        type: "audio",
-        data: "https://www.soundhelix.com/examples/mp3/SoundHelix-Song-3.mp3",
-        description: "特征：频率在 1000Hz 左右往复周期扫频，声级超过 95dB，属于消防主机触发的标准疏散警笛。"
-      },
-      {
-        id: "audio-sample-4",
-        name: "管道高压气体泄露尖锐嗤嗤音",
-        type: "audio",
-        data: "https://www.soundhelix.com/examples/mp3/SoundHelix-Song-4.mp3",
-        description: "特征：在 15kHz 以上的超声频段及 8kHz 以上的高频段具备广谱噪声分布，声音表现为不间断的、气流喷射般的锐利啸叫。"
+        description: "标准现场装配人员：规范扣紧下颚带的黄色安全帽、高可视度橙色反光服。"
       }
     ]
   }
 ];
 
-// Default Templates (which form Scenarios dynamically for users!)
+// Default Templates (严格包含现场 11 套分析模版)
 export const DEFAULT_TEMPLATES: AnalysisTemplate[] = [
+  {
+    id: "gas-meter-photo1",
+    name: "1. 燃气表 - 照片1",
+    description: "分析要点：燃气数显表数值、压力表数值、甲烷浓度关联研判",
+    type: "image",
+    agentId: "agent-meter",
+    skillIds: ["skill-gauge-ocr", "skill-gauge-pointer", "skill-ch4-correlation"],
+    sampleLibraryId: "lib-gas-meter",
+    sampleLoadRule: "all",
+    icon: "Activity",
+    placeholder: "第一步：请上传燃气表照片1进行数显读数与压力表指针研判...",
+    defaultPrompt: "请仔细分析这张燃气表的照片，识别并读取燃气数显表上的数字显示数值，同时观察压力表的指针位置并读取压力值。结合现场实测的甲烷气体浓度数据进行多源关联研判，评估气密性与气体泄漏风险。",
+    connections: [
+      { from: "input", to: "skills" },
+      { from: "skills", to: "sample" },
+      { from: "sample", to: "agent" },
+      { from: "agent", to: "output" }
+    ]
+  },
+  {
+    id: "gas-meter-photo2",
+    name: "2. 燃气表 - 照片2",
+    description: "分析要点：燃气数显表数值、压力表数值、甲烷浓度关联研判",
+    type: "image",
+    agentId: "agent-meter",
+    skillIds: ["skill-gauge-ocr", "skill-gauge-pointer", "skill-ch4-correlation"],
+    sampleLibraryId: "lib-gas-meter",
+    sampleLoadRule: "all",
+    icon: "Activity",
+    placeholder: "第一步：请上传燃气表照片2进行复核读数与气密性研判...",
+    defaultPrompt: "请仔细分析这张燃气表的照片，识别并读取燃气数显表上的数字显示数值，同时观察压力表的指针位置并读取压力值。结合现场实测的甲烷气体浓度数据进行多源关联研判，评估气密性与气体泄漏风险。",
+    connections: [
+      { from: "input", to: "skills" },
+      { from: "skills", to: "sample" },
+      { from: "sample", to: "agent" },
+      { from: "agent", to: "output" }
+    ]
+  },
+  {
+    id: "motor1-photo1",
+    name: "3. 电机1 - 照片1",
+    description: "分析要点：电机运行情况是否正常",
+    type: "image",
+    agentId: "agent-motor",
+    skillIds: ["skill-motor-visual"],
+    sampleLibraryId: "lib-motor-status",
+    sampleLoadRule: "all",
+    icon: "Wrench",
+    placeholder: "第一步：请上传电机1外观照片1进行外观与振动发热状态研判...",
+    defaultPrompt: "请分析这张电机1的照片，观察电机的运行状态，判断电机运行情况是否正常（包括是否有异常振动、异响、过热等迹象）。",
+    connections: [
+      { from: "input", to: "skills" },
+      { from: "skills", to: "sample" },
+      { from: "sample", to: "agent" },
+      { from: "agent", to: "output" }
+    ]
+  },
+  {
+    id: "motor1-video",
+    name: "4. 电机1 - 视频",
+    description: "分析要点：电机运行情况是否正常、声纹是否正常",
+    type: "image",
+    agentId: "agent-motor-sound",
+    skillIds: ["skill-video-frame", "skill-stft-sound"],
+    sampleLibraryId: "lib-motor-sound",
+    sampleLoadRule: "all",
+    icon: "Play",
+    placeholder: "第一步：请上传电机1运行视频或录音进行多模态运转诊断...",
+    defaultPrompt: "请分析这段电机1的视频，观察电机的运行状态是否正常，同时分析声纹是否正常，判断是否有异常噪音或异响。",
+    connections: [
+      { from: "input", to: "skills" },
+      { from: "skills", to: "sample" },
+      { from: "sample", to: "agent" },
+      { from: "agent", to: "output" }
+    ]
+  },
+  {
+    id: "motor1-photo2",
+    name: "5. 电机1 - 照片2",
+    description: "分析要点：地面是否有油污和水渍泄漏",
+    type: "image",
+    agentId: "agent-leakage",
+    skillIds: ["skill-leakage-oil-water"],
+    sampleLibraryId: "lib-ground-leakage",
+    sampleLoadRule: "all",
+    icon: "ShieldAlert",
+    placeholder: "第一步：请上传电机1周围地面照片2进行油污与积水排查...",
+    defaultPrompt: "请分析这张电机1周围地面的照片，仔细检查地面是否有油污和水渍泄漏的痕迹。",
+    connections: [
+      { from: "input", to: "skills" },
+      { from: "skills", to: "sample" },
+      { from: "sample", to: "agent" },
+      { from: "agent", to: "output" }
+    ]
+  },
+  {
+    id: "motor2-photo1",
+    name: "6. 电机2 - 照片1",
+    description: "分析要点：电机运行情况是否正常",
+    type: "image",
+    agentId: "agent-motor",
+    skillIds: ["skill-motor-visual"],
+    sampleLibraryId: "lib-motor-status",
+    sampleLoadRule: "all",
+    icon: "Wrench",
+    placeholder: "第一步：请上传电机2外观照片1进行外观与振动发热状态研判...",
+    defaultPrompt: "请分析这张电机2的照片，观察电机的运行状态，判断电机运行情况是否正常（包括是否有异常振动、异响、过热等迹象）。",
+    connections: [
+      { from: "input", to: "skills" },
+      { from: "skills", to: "sample" },
+      { from: "sample", to: "agent" },
+      { from: "agent", to: "output" }
+    ]
+  },
+  {
+    id: "motor2-photo2",
+    name: "7. 电机2 - 照片2",
+    description: "分析要点：地面是否有油污和水渍泄漏",
+    type: "image",
+    agentId: "agent-leakage",
+    skillIds: ["skill-leakage-oil-water"],
+    sampleLibraryId: "lib-ground-leakage",
+    sampleLoadRule: "all",
+    icon: "ShieldAlert",
+    placeholder: "第一步：请上传电机2周围地面照片2进行油污与水渍排查...",
+    defaultPrompt: "请分析这张电机2周围地面的照片，仔细检查地面是否有油污和水渍泄漏的痕迹。",
+    connections: [
+      { from: "input", to: "skills" },
+      { from: "skills", to: "sample" },
+      { from: "sample", to: "agent" },
+      { from: "agent", to: "output" }
+    ]
+  },
+  {
+    id: "motor3-photo1",
+    name: "8. 电机3 - 照片1",
+    description: "分析要点：电机运行情况是否正常",
+    type: "image",
+    agentId: "agent-motor",
+    skillIds: ["skill-motor-visual"],
+    sampleLibraryId: "lib-motor-status",
+    sampleLoadRule: "all",
+    icon: "Wrench",
+    placeholder: "第一步：请上传电机3外观照片1进行外观与运行状态研判...",
+    defaultPrompt: "请分析这张电机3的照片，观察电机的运行状态，判断电机运行情况是否正常（包括是否有异常振动、异响、过热等迹象）。",
+    connections: [
+      { from: "input", to: "skills" },
+      { from: "skills", to: "sample" },
+      { from: "sample", to: "agent" },
+      { from: "agent", to: "output" }
+    ]
+  },
+  {
+    id: "motor3-photo2",
+    name: "9. 电机3 - 照片2",
+    description: "分析要点：地面是否有油污和水渍泄漏",
+    type: "image",
+    agentId: "agent-leakage",
+    skillIds: ["skill-leakage-oil-water"],
+    sampleLibraryId: "lib-ground-leakage",
+    sampleLoadRule: "all",
+    icon: "ShieldAlert",
+    placeholder: "第一步：请上传电机3周围地面照片2进行油污与水渍排查...",
+    defaultPrompt: "请分析这张电机3周围地面的照片，仔细检查地面是否有油污和水渍泄漏的痕迹。",
+    connections: [
+      { from: "input", to: "skills" },
+      { from: "skills", to: "sample" },
+      { from: "sample", to: "agent" },
+      { from: "agent", to: "output" }
+    ]
+  },
+  {
+    id: "cabinet-photo1",
+    name: "10. 配电柜 - 照片1",
+    description: "分析要点：电控柜门是否正常关闭",
+    type: "image",
+    agentId: "agent-cabinet-door",
+    skillIds: ["skill-cabinet-seam"],
+    sampleLibraryId: "lib-cabinet-struct",
+    sampleLoadRule: "all",
+    icon: "Sliders",
+    placeholder: "第一步：请上传配电柜门照片1进行门缝闭合与锁止状态研判...",
+    defaultPrompt: "请分析这张配电柜的照片，检查电控柜门是否正常关闭，有无异常开启或未完全闭合的情况。",
+    connections: [
+      { from: "input", to: "skills" },
+      { from: "skills", to: "sample" },
+      { from: "sample", to: "agent" },
+      { from: "agent", to: "output" }
+    ]
+  },
+  {
+    id: "cabinet-photo2",
+    name: "11. 配电柜 - 照片2",
+    description: "分析要点：电源亮绿灯与报警灯异常点亮排查",
+    type: "image",
+    agentId: "agent-cabinet-light",
+    skillIds: ["skill-cabinet-led"],
+    sampleLibraryId: "lib-cabinet-led",
+    sampleLoadRule: "all",
+    icon: "Activity",
+    placeholder: "第一步：请上传配电柜指示灯照片2进行电源绿灯与报警指示灯排查...",
+    defaultPrompt: "请分析这张配电柜的照片，重点检查：1. 电控柜最右侧电源指示灯是否正常亮绿灯；2. 电控柜上方报警灯是否异常点亮。",
+    connections: [
+      { from: "input", to: "skills" },
+      { from: "skills", to: "sample" },
+      { from: "sample", to: "agent" },
+      { from: "agent", to: "output" }
+    ]
+  },
   {
     id: "factory-hazard",
     name: "通道遮挡与环境隐患排查",
@@ -224,77 +534,45 @@ export const DEFAULT_TEMPLATES: AnalysisTemplate[] = [
       { from: "sample", to: "agent" },
       { from: "agent", to: "output" }
     ]
-  },
-  {
-    id: "factory-gauge",
-    name: "仪器仪表读数与状态灯警报研判",
-    description: "读取机床仪表盘指针位置、数显屏幕读数、或者红绿黄状态灯，智能判断是否超载、超压或存在红灯报警运行故障。",
-    type: "image",
-    agentId: "agent-instrument-specialist",
-    skillIds: ["skill-ocr-gauge"],
-    sampleLibraryId: "lib-gauge-samples",
-    sampleLoadRule: "top-3",
-    icon: "Activity",
-    placeholder: "第一步：请点击或拖拽上传压力/温度仪表、机床控制板、配电箱或报警指示灯图像...",
-    defaultPrompt: "请仔细研判图像中的工业设备、仪器仪表或控制面板，识别并读取关键的压力/温度指针数值、数显液晶读数、或红绿黄状态指示灯，研判是否有超温、超压、报警红灯闪烁等设备运行异常，并指出安全操作和断电建议。",
-    connections: [
-      { from: "input", to: "skills" },
-      { from: "skills", to: "sample" },
-      { from: "sample", to: "agent" },
-      { from: "agent", to: "output" }
-    ]
-  },
-  {
-    id: "factory-audio-anomaly",
-    name: "机械异常噪音与设备运转诊断",
-    description: "对电机、泵体、加工主轴或传送带的运转声音进行声学诊断，智能检测是否存在轴承磨损、齿轮撞击或异常松动鸣响。",
-    type: "audio",
-    agentId: "agent-sound-analyzer",
-    skillIds: ["skill-spectrum-denoise"],
-    sampleLibraryId: "lib-sound-anomaly",
-    sampleLoadRule: "random-1",
-    icon: "Wrench",
-    placeholder: "第一步：请录制或上传机械运转时的现场音频文件（MP3/WAV）...",
-    defaultPrompt: "请对这段机械运转音频进行声谱声学特征分析，检查是否存在高频尖锐摩擦、沉闷撞击声、异常颤音、或转速不稳杂音等疑似机械故障，并给出可能的设备故障部位（如轴承、齿轮、电机）与紧迫整改建议。",
-    connections: [
-      { from: "input", to: "skills" },
-      { from: "skills", to: "sample" },
-      { from: "sample", to: "agent" },
-      { from: "agent", to: "output" }
-    ]
-  },
-  {
-    id: "factory-audio-alarm",
-    name: "车间突发警报声与气体泄露侦测",
-    description: "监测整体环境背景分贝，智能识别并过滤车间内的消防啸叫、气体泄漏嗤嗤声、行车倒车警报音或异常冲击破裂声。",
-    type: "audio",
-    agentId: "agent-sound-analyzer",
-    skillIds: ["skill-spectrum-denoise", "skill-leakage-detection"],
-    sampleLibraryId: "lib-sound-alarm",
-    sampleLoadRule: "all",
-    icon: "Volume2",
-    placeholder: "第一步：请录制或上传车间背景音或警报突发时的现场音频文件...",
-    defaultPrompt: "请诊断此车间背景音频，判断环境噪音声级是否超出职业安全标准，并识别音频中是否含有突发的消防警笛、气体泄露啸叫、行车过载蜂鸣或突发撞击爆裂等异响警报，输出环境安全性评估与应急处置指引。",
-    connections: [
-      { from: "input", to: "skills" },
-      { from: "skills", to: "sample" },
-      { from: "sample", to: "agent" },
-      { from: "agent", to: "output" }
-    ]
   }
 ];
 
-// Helper to load config from localStorage with fallback
+// Helper to load config from localStorage with intelligent merge
 export function getStoredConfig() {
   const agentsStr = localStorage.getItem("ultron_agents");
   const skillsStr = localStorage.getItem("ultron_skills");
   const samplesStr = localStorage.getItem("ultron_samples");
   const templatesStr = localStorage.getItem("ultron_templates");
 
-  let agents = agentsStr ? JSON.parse(agentsStr) : DEFAULT_AGENTS;
-  const skills = skillsStr ? JSON.parse(skillsStr) : DEFAULT_SKILLS;
-  const samples = samplesStr ? JSON.parse(samplesStr) : DEFAULT_SAMPLES;
-  const templates = templatesStr ? JSON.parse(templatesStr) : DEFAULT_TEMPLATES;
+  let agents: AgentConfig[] = agentsStr ? JSON.parse(agentsStr) : DEFAULT_AGENTS;
+  let skills: SkillConfig[] = skillsStr ? JSON.parse(skillsStr) : DEFAULT_SKILLS;
+  let samples: SampleLibrary[] = samplesStr ? JSON.parse(samplesStr) : DEFAULT_SAMPLES;
+  let templates: AnalysisTemplate[] = templatesStr ? JSON.parse(templatesStr) : DEFAULT_TEMPLATES;
+
+  // 自动合并缺失的 11 套分析模版及对应智能体、技能与图谱库
+  DEFAULT_AGENTS.forEach(defA => {
+    if (!agents.some(a => a.id === defA.id)) {
+      agents.push(defA);
+    }
+  });
+
+  DEFAULT_SKILLS.forEach(defS => {
+    if (!skills.some(s => s.id === defS.id)) {
+      skills.push(defS);
+    }
+  });
+
+  DEFAULT_SAMPLES.forEach(defSamp => {
+    if (!samples.some(s => s.id === defSamp.id)) {
+      samples.push(defSamp);
+    }
+  });
+
+  DEFAULT_TEMPLATES.forEach(defTmpl => {
+    if (!templates.some(t => t.id === defTmpl.id)) {
+      templates.push(defTmpl);
+    }
+  });
 
   // Migrate deprecated or high-demand models to stable alternatives
   let migrated = false;
@@ -309,10 +587,18 @@ export function getStoredConfig() {
     return agent;
   });
 
-  if (migrated || !agentsStr) localStorage.setItem("ultron_agents", JSON.stringify(agents));
-  if (!skillsStr) localStorage.setItem("ultron_skills", JSON.stringify(DEFAULT_SKILLS));
-  if (!samplesStr) localStorage.setItem("ultron_samples", JSON.stringify(DEFAULT_SAMPLES));
-  if (!templatesStr) localStorage.setItem("ultron_templates", JSON.stringify(DEFAULT_TEMPLATES));
+  if (migrated || !agentsStr || agents.length !== (agentsStr ? JSON.parse(agentsStr).length : 0)) {
+    localStorage.setItem("ultron_agents", JSON.stringify(agents));
+  }
+  if (!skillsStr || skills.length !== (skillsStr ? JSON.parse(skillsStr).length : 0)) {
+    localStorage.setItem("ultron_skills", JSON.stringify(skills));
+  }
+  if (!samplesStr || samples.length !== (samplesStr ? JSON.parse(samplesStr).length : 0)) {
+    localStorage.setItem("ultron_samples", JSON.stringify(samples));
+  }
+  if (!templatesStr || templates.length !== (templatesStr ? JSON.parse(templatesStr).length : 0)) {
+    localStorage.setItem("ultron_templates", JSON.stringify(templates));
+  }
 
   return { agents, skills, samples, templates };
 }

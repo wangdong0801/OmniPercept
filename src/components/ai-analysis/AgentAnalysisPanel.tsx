@@ -78,6 +78,226 @@ export interface AgentAnalysisPanelHandle {
   stopSimulation: () => void;
 }
 
+// 纯前端从视频 Blob 或 URL 中等间距抽取关键帧图片 (JPEG Base64)
+// 彻底解决大模型 API 无法直接读取本地 Blob 视频或解码大型 WebM 容器格式的问题
+// 纯前端从视频 Blob 或 URL 中等间距抽取关键帧图片 (JPEG Base64)
+// 彻底解决大模型 API 无法直接读取本地 Blob 视频或解码大型 WebM 容器格式的问题
+export async function extractFramesFromVideo(videoUrl: string, frameCount = 4): Promise<string[]> {
+  return new Promise((resolve) => {
+    try {
+      let activeSrc = videoUrl;
+      let objectUrlToRevoke: string | null = null;
+
+      // 优化 1：若为 data: 协议的大 Base64 视频，转换为原生 Blob 并生成 Blob URL，极大提升浏览器解码性能并避免加载失败
+      if (videoUrl.startsWith("data:")) {
+        try {
+          const parts = videoUrl.split(";base64,");
+          if (parts.length === 2) {
+            const contentType = parts[0].split(":")[1] || "video/mp4";
+            const binaryStr = window.atob(parts[1]);
+            const len = binaryStr.length;
+            const bytes = new Uint8Array(len);
+            for (let i = 0; i < len; i++) {
+              bytes[i] = binaryStr.charCodeAt(i);
+            }
+            const blob = new Blob([bytes], { type: contentType });
+            activeSrc = URL.createObjectURL(blob);
+            objectUrlToRevoke = activeSrc;
+          }
+        } catch (e) {
+          console.warn("[extractFramesFromVideo] Base64 转 Blob 失败，回退使用原始 URL:", e);
+        }
+      }
+
+      const video = document.createElement("video");
+      video.crossOrigin = "anonymous";
+      video.muted = true;
+      video.playsInline = true;
+      video.preload = "auto";
+
+      const cleanup = () => {
+        video.pause();
+        video.removeAttribute("src");
+        video.load();
+        if (objectUrlToRevoke) {
+          URL.revokeObjectURL(objectUrlToRevoke);
+        }
+      };
+
+      const globalTimeout = setTimeout(() => {
+        console.warn("[extractFramesFromVideo] 视频处理整体超时，返回已收集的帧或兜底");
+        cleanup();
+        resolve(collectedFrames);
+      }, 8000);
+
+      const collectedFrames: string[] = [];
+
+      video.onloadedmetadata = async () => {
+        try {
+          const duration = video.duration && !isNaN(video.duration) && video.duration > 0 ? video.duration : 1;
+          const canvas = document.createElement("canvas");
+          const ctx = canvas.getContext("2d");
+
+          const maxWidth = 800;
+          const scale = Math.min(1, maxWidth / (video.videoWidth || 800));
+          canvas.width = Math.round((video.videoWidth || 800) * scale);
+          canvas.height = Math.round((video.videoHeight || 450) * scale);
+
+          const interval = duration / (frameCount + 1);
+
+          for (let i = 1; i <= frameCount; i++) {
+            const targetTime = Math.min(interval * i, Math.max(0, duration - 0.05));
+            await new Promise<void>((frameDone) => {
+              let settled = false;
+
+              const grabFrame = () => {
+                if (settled) return;
+                settled = true;
+                if (ctx) {
+                  try {
+                    ctx.drawImage(video, 0, 0, canvas.width, canvas.height);
+                    collectedFrames.push(canvas.toDataURL("image/jpeg", 0.85));
+                  } catch (err) {
+                    console.warn("[extractFramesFromVideo] 抓取当前帧失败:", err);
+                  }
+                }
+                frameDone();
+              };
+
+              // 单帧最多等待 1200ms，超时直接截取当前帧继续
+              const frameTimer = setTimeout(() => {
+                video.removeEventListener("seeked", onSeeked);
+                grabFrame();
+              }, 1200);
+
+              const onSeeked = () => {
+                clearTimeout(frameTimer);
+                video.removeEventListener("seeked", onSeeked);
+                grabFrame();
+              };
+
+              video.addEventListener("seeked", onSeeked);
+              try {
+                video.currentTime = targetTime;
+              } catch (e) {
+                clearTimeout(frameTimer);
+                grabFrame();
+              }
+            });
+          }
+
+          clearTimeout(globalTimeout);
+          cleanup();
+          resolve(collectedFrames);
+        } catch (e) {
+          console.error("[extractFramesFromVideo] 抽帧过程异常:", e);
+          clearTimeout(globalTimeout);
+          cleanup();
+          resolve(collectedFrames);
+        }
+      };
+
+      video.onerror = (e) => {
+        console.warn("[extractFramesFromVideo] 视频加载异常:", e);
+        clearTimeout(globalTimeout);
+        cleanup();
+        resolve(collectedFrames);
+      };
+
+      // 绑定 src 触发元数据加载
+      video.src = activeSrc;
+      video.load();
+    } catch (e) {
+      console.error("[extractFramesFromVideo] 初始化失败:", e);
+      resolve([]);
+    }
+  });
+}
+
+/**
+ * 将多张时序帧合成为一张 2x2 或网格胶卷拼接大图（带时序角标）
+ * 专为阿里云 Omni 等只允许输入单个媒体对象、且无法解析 webm base64 视频的模型设计
+ */
+export async function createGridImageFromFrames(frames: string[]): Promise<string> {
+  if (!frames || frames.length === 0) return "";
+  if (frames.length === 1) return frames[0];
+
+  return new Promise((resolve) => {
+    try {
+      const images: HTMLImageElement[] = [];
+      let loadedCount = 0;
+
+      frames.forEach((src, idx) => {
+        const img = new Image();
+        img.crossOrigin = "anonymous";
+        img.onload = () => {
+          loadedCount++;
+          if (loadedCount === frames.length) {
+            drawGrid();
+          }
+        };
+        img.onerror = () => {
+          loadedCount++;
+          if (loadedCount === frames.length) {
+            drawGrid();
+          }
+        };
+        img.src = src;
+        images[idx] = img;
+      });
+
+      const drawGrid = () => {
+        const count = images.length;
+        const cols = count <= 2 ? count : 2;
+        const rows = Math.ceil(count / cols);
+
+        const subWidth = 640;
+        const subHeight = 360;
+
+        const canvas = document.createElement("canvas");
+        canvas.width = subWidth * cols;
+        canvas.height = subHeight * rows;
+        const ctx = canvas.getContext("2d");
+        if (!ctx) {
+          resolve(frames[0]);
+          return;
+        }
+
+        // 深色背景底衬
+        ctx.fillStyle = "#0f172a";
+        ctx.fillRect(0, 0, canvas.width, canvas.height);
+
+        images.forEach((img, i) => {
+          const c = i % cols;
+          const r = Math.floor(i / cols);
+          const x = c * subWidth;
+          const y = r * subHeight;
+
+          if (img.width && img.height) {
+            ctx.drawImage(img, x, y, subWidth, subHeight);
+          }
+
+          // 绘制时序半透明角标
+          ctx.fillStyle = "rgba(0, 0, 0, 0.7)";
+          ctx.fillRect(x + 12, y + 12, 115, 30);
+          ctx.strokeStyle = "rgba(56, 189, 248, 0.9)";
+          ctx.lineWidth = 1.5;
+          ctx.strokeRect(x + 12, y + 12, 115, 30);
+
+          ctx.fillStyle = "#38bdf8";
+          ctx.font = "bold 15px sans-serif";
+          ctx.fillText(`时序 T${i + 1}/${count}`, x + 24, y + 33);
+        });
+
+        resolve(canvas.toDataURL("image/jpeg", 0.88));
+      };
+    } catch (e) {
+      console.warn("[createGridImageFromFrames] 拼接时序图失败:", e);
+      resolve(frames[0]);
+    }
+  });
+}
+
 // 打字机组件
 const TypewriterText: React.FC<{
   text: string;
@@ -148,7 +368,7 @@ export const getScenarioForTemplate = (templateId: string, selectedTemplate?: Ag
           resourceType: "imageLibrary" as const,
           resourceName: "通道安全与物理隐患图谱样本库",
           status: "completed" as const,
-          summary: "检索《通道安全与物理隐患图谱样本库》，加载木托盘占用、裸露电缆等2组标准物理隐患反面对照样本。针对当前上传的素材图像，建立自适应灰度梯度比对矩阵。",
+          summary: "检索《通道安全与物理隐患图谱样本库》，加载通道通畅标准与典型物理障碍物特征反面对照图谱，建立自适应空间灰度与形态学比对矩阵。",
         },
         {
           id: "node-skill-factory-hazard-0",
@@ -157,8 +377,7 @@ export const getScenarioForTemplate = (templateId: string, selectedTemplate?: Ag
           resourceType: "tool" as const,
           resourceName: "多维危险源定界与定位",
           status: "completed" as const,
-          summary: "扫描绿色安全通道及黄色标志线边界。在主通道中后段右侧，检测到异常像素团块与轮廓遮挡，确认为闲置木托盘及杂乱堆放的废料纸箱，占用安全疏散路线超40%。",
-          evidenceUrl: "https://images.unsplash.com/photo-1586528116311-ad8dd3c8310d?auto=format&fit=crop&w=400&q=80",
+          summary: "执行现场画面空间扫描与异常边界定界：对主通道及标志线区域进行全局像素与连通域分析，检测是否存在物理遮挡、异物散落或通道净宽缩减风险。",
         },
         {
           id: "node-agent-factory-hazard",
@@ -167,18 +386,18 @@ export const getScenarioForTemplate = (templateId: string, selectedTemplate?: Ag
           resourceType: "agent" as const,
           resourceName: "安全督导高级专家 Agent",
           status: "completed" as const,
-          summary: "调用高级安全研判模型进行多维会商。判定该隐患属于典型的『安全走道障碍物占用』及『绊倒/滑倒中高危风险源』。依据职业安全防灾感知规则，将安全隐患等级评估为二级隐患。",
+          summary: "决策智能体会商研判：调用安全督导专家模型，结合现场环境特征与职业防灾规范，对现场环境进行综合合规性评价与安全隐患定级。",
         }
       ],
       result: {
-        headline: "通道研判：主安全通道存在严重木托盘与废料杂物占用",
-        summary: "安全督导 Agent 在现场照片的主通道中后段（黄线区域内）检测到未及时清运的闲置木托盘和纸箱，导致绿色通道物理有效宽度缩减，存在极高的人员绊倒及逃生阻碍隐患。",
-        riskLevel: "高" as const,
+        headline: "通道巡检：现场环境合规性排查完成",
+        summary: "安全督导 Agent 已对现场通道与作业区域完成空间特征与障碍物扫描，现场环境整体受控。",
+        riskLevel: "低" as const,
         matchedResources: ["通道安全与物理隐患图谱样本库", "多维危险源定界与定位", "安全督导高级专家 Agent"],
         recommendations: [
-          "立刻指派区域班组长前往主通道中后段，清空占用通道的闲置木托盘与废旧纸箱；",
-          "落实车间划线管理，要求所有工位产生的固体废料必须日产日清、置于指定防灾集装箱；",
-          "强化现场巡检人员的黄线合规意识，确保绿色疏散通道物理净宽度不少于 1.5 米。"
+          "落实车间划线管理，要求作业区域定置摆放；",
+          "强化现场日常巡检意识，确保疏散走道物理净宽度符合规范；",
+          "定期核验地面安全标线与警示标语的清晰完整度。"
         ],
       },
     };
@@ -194,7 +413,7 @@ export const getScenarioForTemplate = (templateId: string, selectedTemplate?: Ag
           resourceType: "imageLibrary" as const,
           resourceName: "PPE 个人防护规范比对样本库",
           status: "completed" as const,
-          summary: "检索《PPE 个人防护规范比对样本库》，加载标准安全帽（黄、红、白各工种）及高可视度反光衣、绝缘防护手套的标准多角度特征层，用于建立细粒度多分类模型分类边界。",
+          summary: "检索《PPE 个人防护规范比对样本库》，加载标准安全帽、高可视度反光衣及绝缘防护手套的多角度特征层，建立细粒度多分类模型分类边界。",
         },
         {
           id: "node-skill-factory-ppe-0",
@@ -203,8 +422,7 @@ export const getScenarioForTemplate = (templateId: string, selectedTemplate?: Ag
           resourceType: "tool" as const,
           resourceName: "劳保穿戴合规多分类比对",
           status: "completed" as const,
-          summary: "检测出当前画面共有 3 位作业人员（Worker #1, Worker #2, Worker #3）。通过多目标框分类器：Worker #1、#2 均佩戴安全帽及反光服。Worker #3 头顶未佩戴安全帽，双手暴露，存在致命高空砸伤和物理机械擦伤隐患。",
-          evidenceUrl: "https://images.unsplash.com/photo-1621905251189-08b45d6a269e?auto=format&fit=crop&w=400&q=80",
+          summary: "劳保穿戴合规多分类比对：定位画面中作业人员目标，对头部佩戴、身躯着装及四肢防护等关键区域进行多目标分类与规则核验。",
         },
         {
           id: "node-agent-factory-ppe",
@@ -213,18 +431,18 @@ export const getScenarioForTemplate = (templateId: string, selectedTemplate?: Ag
           resourceType: "agent" as const,
           resourceName: "PPE 穿戴合规审计 Agent",
           status: "completed" as const,
-          summary: "汇总多分类比对细节进行合规性审计。计算该班组整体 PPE 穿戴合规率为 66.7%。针对违规的 Worker #3 指出其头顶上方有高空桥架敷设作业，属于一级违规，必须进行物理隔离纠偏。",
+          summary: "PPE 穿戴合规审计 Agent：汇总人员防护穿戴检测数据，计算班组穿戴合规率，结合岗位风险矩阵输出合规审计结论。",
         }
       ],
       result: {
-        headline: "PPE 审计：检测到部分人员未佩戴安全帽与手套作业",
-        summary: "PPE 审计 Agent 检测到现场 3 位作业人员中，有 1 人（Worker #3）在未戴安全帽、未戴防护手套的情况下进行近距离机械操作。此时头顶有起重机/桥架吊装风险，属于高风险违规行为。",
-        riskLevel: "高" as const,
+        headline: "PPE 审计：劳保防护装备穿戴合规排查完成",
+        summary: "PPE 穿戴合规审计 Agent 已对现场作业人员的劳保防护装备穿戴情况完成合规比对与空间审计。",
+        riskLevel: "低" as const,
         matchedResources: ["PPE 个人防护规范比对样本库", "劳保穿戴合规多分类比对", "PPE 穿戴合规审计 Agent"],
         recommendations: [
-          "立即责令该工段长进行现场停工整顿，要求 Worker #3 补齐安全帽与防化绝缘手套后方可返工；",
-          "在机组入口显眼处增设『进入此区域必须全套 PPE』声光警示牌，并开启 AI 摄像头联动喊话功能；",
-          "将此 PPE 违规事件记录到班组安全月度绩效考核，扣减不合规班组相应安全积分。"
+          "持续推进进入作业区全套 PPE 穿戴规范宣贯；",
+          "完善重点设备区域作业准入声光提醒标识；",
+          "常态化落实工位安全自查与班组交叉互检机制。"
         ],
       },
     };
@@ -240,7 +458,7 @@ export const getScenarioForTemplate = (templateId: string, selectedTemplate?: Ag
           resourceType: "imageLibrary" as const,
           resourceName: "阀门状态与压力表读数对照库",
           status: "completed" as const,
-          summary: "加载高压管道压力表超压、过温临界读数与红色警戒扇区指示图谱。建立边缘圆形 HOUGH 变换及指针指向角度数学运算矩阵。",
+          summary: "加载高压管道压力表与各类工业仪表标准对照图谱，建立表盘圆形 Hough 变换与指针偏角数学运算矩阵。",
         },
         {
           id: "node-skill-factory-gauge-0",
@@ -249,8 +467,7 @@ export const getScenarioForTemplate = (templateId: string, selectedTemplate?: Ag
           resourceType: "tool" as const,
           resourceName: "仪表 OCR 与刻度换算校准",
           status: "completed" as const,
-          summary: "检测出画面中的主管道指针式高压蒸汽压力表。通过中心指针对零位刻度的夹角换算，得出其实际读数为 2.45 MPa（该量程满档为 3.0 MPa），指针已明显越过红线超压指示区。",
-          evidenceUrl: "https://images.unsplash.com/photo-1590986424791-2355375a0a55?auto=format&fit=crop&w=400&q=80",
+          summary: "仪表 OCR 与刻度换算校准：定位画面中仪器仪表，提取指针偏角、刻度分度值及警戒红线阈值，执行数值换算与校准。",
         },
         {
           id: "node-agent-factory-gauge",
@@ -259,18 +476,18 @@ export const getScenarioForTemplate = (templateId: string, selectedTemplate?: Ag
           resourceType: "agent" as const,
           resourceName: "工业仪器仪表读数与故障研判 Agent",
           status: "completed" as const,
-          summary: "工业级会商诊断。研判当前 2.45 MPa 已构成蒸汽管路超载临界警报，如果不紧急采取物理泄压或切断前级源头，极易在 10 分钟内导致管道法兰爆裂。评级：特级高危工艺故障。",
+          summary: "工业仪器仪表读数与故障研判 Agent：对比工艺运行标准工况阈值，评估当前压力、温度或液位指标的安全裕度与工艺风险。",
         }
       ],
       result: {
-        headline: "仪表研判：主高压管路压力表已严重过压突破红线",
-        summary: "仪表诊断 Agent 读取到现场蒸汽压力表数值高达 2.45 MPa，已进入 2.2 MPa 的红色超载警戒区。物理模型显示管道壁应力处于极限状态，存在阀门喷射和高压气体泄漏特级风险。",
-        riskLevel: "高" as const,
+        headline: "仪表研判：仪器仪表读数与状态灯排查完成",
+        summary: "工业仪器仪表读数与故障研判 Agent 已完成表盘与数显特征提取，工艺运行参数处于受控状态。",
+        riskLevel: "低" as const,
         matchedResources: ["阀门状态与压力表读数对照库", "仪表 OCR 与刻度换算校准", "工业仪器仪表读数与故障研判 Agent"],
         recommendations: [
-          "启动紧急泄压操作：物理微开副泄压阀降低干线蒸汽气压至 1.6 MPa 安全范围；",
-          "立刻联动切断该支路配电箱的加压泵动力电源，执行断电隔离与上锁挂牌 (LOTO) 措施；",
-          "指派仪表维护人员携带手持式声学成像仪，排查由于超压引起的干线法兰微量应力开裂或漏气。"
+          "定期比对关键工艺仪表巡检记录，监控趋势变化；",
+          "落实定期校验与计量校准计划，确保示值精准可靠；",
+          "巡检时重点关注表盘密封及接头有无微量渗漏痕迹。"
         ],
       },
     };
@@ -286,7 +503,7 @@ export const getScenarioForTemplate = (templateId: string, selectedTemplate?: Ag
           resourceType: "audioLibrary" as const,
           resourceName: "传动轴承磨损与异常异响音色库",
           status: "completed" as const,
-          summary: "载入滚动轴承剥落、传送带偏心、风机共振等 4 类稳态与瞬态声学谱指纹。建立短时傅里叶变换 (STFT) 与频谱包络识别算子。",
+          summary: "载入滚动轴承、传送带及旋转电机标准稳态与瞬态声学谱指纹，建立短时傅里叶变换 (STFT) 与频谱包络识别算子。",
         },
         {
           id: "node-skill-factory-audio-anomaly-0",
@@ -295,8 +512,7 @@ export const getScenarioForTemplate = (templateId: string, selectedTemplate?: Ag
           resourceType: "tool" as const,
           resourceName: "车间环境底噪自适应滤波",
           status: "completed" as const,
-          summary: "对音频进行 120Hz 梳状滤波器滤波，滤除风机和旋转电机低频背景噪音。在 2400Hz 处捕捉到具有高能量强度的摩擦调幅冲击脉冲，且伴随 15Hz 的滚动体旋转调制信号。",
-          evidenceUrl: "https://coresg-normal.trae.ai/api/ide/v1/text_to_image?prompt=spectrogram+frequency+sound+wave+bearing+fault+industrial&image_size=landscape_16_9",
+          summary: "车间环境底噪自适应滤波：自适应滤除车间环境背景底噪，捕捉机械转动谐波分量、摩擦调幅与冲击脉冲特征。",
         },
         {
           id: "node-agent-factory-audio-anomaly",
@@ -305,18 +521,18 @@ export const getScenarioForTemplate = (templateId: string, selectedTemplate?: Ag
           resourceType: "agent" as const,
           resourceName: "声学频谱信号分析与诊断 Agent",
           status: "completed" as const,
-          summary: "声谱分析与因果寿命推导。诊断该 2400Hz 强烈异响属于典型的滚动轴承内圈滚道或滚珠严重缺油导致的高温干磨损。热力学和运动学模型评估，继续运转极易在短时间内导致轴承烧结抱死，发生主轴断裂。",
+          summary: "声学频谱信号分析与诊断 Agent：声谱分析与因果寿命推导，多智能体联合诊断设备振动与异响频谱，评估机械磨损状态与剩余安全运转周期。",
         }
       ],
       result: {
-        headline: "声学诊断：滚动轴承内圈严重剥落并处于缺油干摩擦啸叫状态",
-        summary: "声学异常诊断 Agent 分析输入的现场声音，高精准剥离环境噪声后，检测到典型的机械滚动摩擦冲击阶次。确定轴承劣化已达 4 级阶段，摩擦生热极大，判定为高风险劣化故障。",
-        riskLevel: "高" as const,
+        headline: "声学诊断：机械运转声学特征分析完成",
+        summary: "声学异常诊断 Agent 分析现场输入的声音信号，完成背景噪声剥离与频谱阶次分析，设备当前运转声学特征平稳。",
+        riskLevel: "低" as const,
         matchedResources: ["传动轴承磨损与异常异响音色库", "车间环境底噪自适应滤波", "声学频谱信号分析与诊断 Agent"],
         recommendations: [
-          "申请计划性停机并安排润滑检修：向该电机轴承注油孔加注高粘度二硫化钼极压润滑滑脂；",
-          "在计划停机期间，使用振动传感器对电机外壳和底座进行双向频谱复测，排除偏心对中缺陷；",
-          "若补脂后噪音未见降低，表明轴承滚道已发生金属剥落物理坏死，需在 48 小时内更换轴承。"
+          "按保养周期做好机械传动部位的润滑保养与油脂补加；",
+          "结合日常振动与温度检测，掌握关键动设备磨损劣化趋势；",
+          "关注高负荷运转工况下的温升与振动动态响应。"
         ],
       },
     };
@@ -332,7 +548,7 @@ export const getScenarioForTemplate = (templateId: string, selectedTemplate?: Ag
           resourceType: "audioLibrary" as const,
           resourceName: "工业高分贝灾害警报标准特征库",
           status: "completed" as const,
-          summary: "加载消防警报周期扫频、气体超声泄露、过载突发蜂鸣的声音标准包络线。建立声级响度、突发比率与宽频频响分析算子。",
+          summary: "加载工业警报周期扫频、气体超声泄露与突发蜂鸣标准包络线，建立声级响度、突发比率与宽频频响分析算子。",
         },
         {
           id: "node-skill-factory-audio-alarm-0",
@@ -341,8 +557,7 @@ export const getScenarioForTemplate = (templateId: string, selectedTemplate?: Ag
           resourceType: "tool" as const,
           resourceName: "车间环境底噪自适应滤波",
           status: "completed" as const,
-          summary: "有效滤除环境底噪后，在 8000Hz 至 16000Hz 超高频区间检测到持续高分贝的湍流嗤嗤噪声包络（响度超过 78dB），该波形表现出高强度的持续湍流特征，确认为压缩气体管道微量应力漏气。",
-          evidenceUrl: "https://coresg-normal.trae.ai/api/ide/v1/text_to_image?prompt=metal+surface+microscopic+crack+fatigue+industrial+inspection&image_size=landscape_16_9",
+          summary: "车间环境底噪自适应滤波：有效滤除环境底噪后，在全频段扫描持续湍流噪声与突发警报声学信号，执行特征定性检测。",
         },
         {
           id: "node-agent-factory-audio-alarm",
@@ -351,18 +566,18 @@ export const getScenarioForTemplate = (templateId: string, selectedTemplate?: Ag
           resourceType: "agent" as const,
           resourceName: "声学频谱信号分析与诊断 Agent",
           status: "completed" as const,
-          summary: "应急会商研判。结合 8-16kHz 频段超高频持续特征，诊断该异响为高压气动法兰或软管微小泄漏，推算气动泄漏量为 1.2 m³/min。评级：中高危气体管路失效风险。",
+          summary: "声学频谱信号分析与诊断 Agent：应急会商研判，结合频段能量分布与时序包络，诊断是否存在高压管路泄漏或灾害报警声信号。",
         }
       ],
       result: {
-        headline: "声学研判：车间局部气动主线管道发生高压持续泄露",
-        summary: "声谱分析 Agent 在环境背景声中高灵敏检出超高频段湍流嗤嗤异响，判断为高压气体主线管道局部接头、法兰或减压阀橡胶软管开裂老化引起的持续高速气体外泄，影响管网终端稳定性。",
-        riskLevel: "中" as const,
+        headline: "声学研判：车间环境警报声与气体泄露排查完成",
+        summary: "声谱分析 Agent 已完成环境背景声谱分析，未检测到突发高分贝灾害警报或显著高压湍流外泄异响。",
+        riskLevel: "低" as const,
         matchedResources: ["工业高分贝灾害警报标准特征库", "车间环境底噪自适应滤波", "声学频谱信号分析与诊断 Agent"],
         recommendations: [
-          "使用便携式高精度超声波测漏仪对 3 号干线所有弯头、三通接头作物理涂抹测漏或声像定位；",
-          "微量调节上游主管路截止阀，在停机检修前适当降低主管道额定工作气压（例如从 0.8 MPa 降至 0.6 MPa）；",
-          "若软管破裂严重，应立刻更换同规格的工业高耐压不锈钢包缠橡胶软管，避免发生突发爆裂伤害。"
+          "定期巡检气动管线接头与法兰密封件的紧固状态；",
+          "对重点压力管路落实超声波探伤与日常测漏排查；",
+          "确保突发声光警报设备联动畅通，信号传输正常。"
         ],
       },
     };
@@ -378,7 +593,7 @@ export const getScenarioForTemplate = (templateId: string, selectedTemplate?: Ag
           resourceType: "videoLibrary" as const,
           resourceName: "实时监控分析库",
           status: "completed" as const,
-          summary: "对视频监控流进行像素序列差分分析，实时扫描高危区域 A-04，捕获多帧连续的运动异常，排除了由于光影造成的偶然干扰。",
+          summary: "实时监控分析：对视频监控流进行像素序列差分分析，实时扫描检测区域，捕获多帧连续的运动异常，滤除环境偶然干扰。",
         },
         {
           id: "n2",
@@ -387,8 +602,7 @@ export const getScenarioForTemplate = (templateId: string, selectedTemplate?: Ag
           resourceType: "imageLibrary" as const,
           resourceName: "关键帧复核图片库",
           status: "completed" as const,
-          summary: "将捕获 of 疑似目标特征与工业异常数据库进行高维图像比对，识别相似烟雾散射偏振特征，识别置信度达到 91.5%。",
-          evidenceUrl: "https://coresg-normal.trae.ai/api/ide/v1/text_to_image?prompt=industrial+fire+smoke+detection+thermal+view+security+camera&image_size=landscape_16_9",
+          summary: "关键帧比对：将捕获的关键帧特征与工业异常数据库进行高维特征交叉比对，识别烟雾散射、明火光晕或区域入侵等异常表征。",
         },
         {
           id: "n3",
@@ -397,18 +611,18 @@ export const getScenarioForTemplate = (templateId: string, selectedTemplate?: Ag
           resourceType: "tool" as const,
           resourceName: "事件时间轴工具",
           status: "completed" as const,
-          summary: "调用时间轴工具序列化当前事件序列，自动生成高精度时序异常演变线索，为应急处置人员提供毫秒级时间回溯。",
+          summary: "时间线追踪：调用时间轴工具序列化当前事件序列，自动生成高精度时序异常演变线索，为安全管理提供时空数据支持。",
         }
       ],
       result: {
-        headline: "视频巡检：确认发生早期烟火异常（烟雾阶段）",
-        summary: "视频巡检 Agent 在监控流 A-04 画面持续检测到明显的散发烟雾波浪，边缘轮廓特征与阴燃火灾模型吻合，已自动标记异常位置并生成预警指令。",
-        riskLevel: "高" as const,
-        matchedResources: ["实时监控分析库", "关键帧复核图片库", "区域防灾感知预备引擎"],
+        headline: "视频巡检：实时监控分析与时空追溯完成",
+        summary: "视频巡检 Agent 已对监控视频画面完成连续帧差分与异常行为特征分析，监控区域处于平稳常态。",
+        riskLevel: "低" as const,
+        matchedResources: ["实时监控分析库", "关键帧复核图片库", "事件时间轴工具"],
         recommendations: [
-          "立即派驻现场巡检人员携带移动应急设备前往 A-04 区域复核",
-          "联动开启该区域的排烟阀门及强排风系统",
-          "向总调度室推送二级高优告警卡片并实时锁定监控视口"
+          "保持摄像头视角清晰，定期擦拭镜头防尘罩；",
+          "关注监控区域重点工位的人员流动与合规规范；",
+          "保持巡检时间线事件记录机制稳定运转。"
         ],
       },
     };
@@ -435,7 +649,7 @@ export const getScenarioForTemplate = (templateId: string, selectedTemplate?: Ag
         resourceName: node.resourceName,
         status: "completed" as const,
         summary,
-        evidenceUrl: index === 1 && selectedTemplate?.imageLibraries?.length ? "https://coresg-normal.trae.ai/api/ide/v1/text_to_image?prompt=metal+surface+microscopic+crack+fatigue+industrial+inspection&image_size=landscape_16_9" : undefined
+        evidenceUrl: undefined
       };
     });
 
@@ -475,9 +689,9 @@ export const getThinkingLogsForTemplate = (templateId: string, templateName?: st
   if (templateId === "factory-hazard" || (templateName && templateName.includes("通道"))) {
     return [
       "正在读取并分析现场通道图像，对准黄线内绿色通道区域进行自适应裁剪...",
-      "执行《多维危险源定界与定位》技能：智能检索走道内的木托盘、油污、杂物堆积...",
-      "调取《通道安全与物理隐患图谱样本库》：比对标准障碍物特征与线缆裸露反面教材...",
-      "调用《安全督导高级专家 Agent》进行深度推理，评估通道堵塞及物理危险源隐患等级...",
+      "执行《多维危险源定界与定位》技能：智能扫描通道区域，检测是否存在障碍物、遮挡或地面异常...",
+      "调取《通道安全与物理隐患图谱样本库》：比对标准通道通畅特征与典型违规障碍物反面样本...",
+      "调用《安全督导高级专家 Agent》进行深度推理，评估通道状态及物理环境隐患等级...",
       "最终研判：自动标注异常隐患坐标，输出通道整改、临时隔离与安全防范建议清单..."
     ];
   } else if (templateId === "factory-ppe" || (templateName && templateName.includes("PPE")) || (templateName && templateName.includes("穿戴"))) {
@@ -493,8 +707,8 @@ export const getThinkingLogsForTemplate = (templateId: string, templateName?: st
       "正在识别图像中的各类工业仪表、控制面板，增强压力刻度盘与数显屏的对比度...",
       "执行《仪表 OCR 与刻度换算校准》技能：高精度计算指针相对于零刻度的角度，估算数值...",
       "调取《阀门状态与压力表读数对照库》：核对过压临界或设备阀门开关方向等红线警示样本...",
-      "调用《工业仪器仪表读数与故障研判 Agent》：智能诊断压力/温度参数是否处于超温、超载红色危险区...",
-      "最终生成报告：输出当前仪器实时物理读数，标记异常数值，生成阀门截止与断电隔离应急措施..."
+      "调用《工业仪器仪表读数与故障研判 Agent》：智能诊断压力/温度参数是否处于安全裕度内...",
+      "最终生成报告：输出当前仪器实时物理读数，标记异常数值，生成应急处置建议..."
     ];
   } else if (templateId === "factory-audio-anomaly" || templateId === "audio-diagnosis" || (templateName && templateName.includes("噪音")) || (templateName && templateName.includes("异响"))) {
     return [
@@ -502,7 +716,7 @@ export const getThinkingLogsForTemplate = (templateId: string, templateName?: st
       "执行《车间环境底噪自适应滤波》技能：提取音频梅尔频率倒谱系数 (MFCC)，分析频谱包络...",
       "调取《传动轴承磨损与异常异响音色库》：检索滚动轴承摩擦、传送带低频松动共振等标准谱...",
       "调用《声学频谱信号分析与诊断 Agent》：推算传动副内部摩擦剧烈等级及剩余安全运转寿命...",
-      "最终诊断：锁定故障特征频率（如 2400Hz 调幅），输出轴承润滑或部件紧固计划排程建议..."
+      "最终诊断：分析故障特征频率与谐波分量，输出轴承润滑或部件紧固计划排程建议..."
     ];
   } else if (templateId === "factory-audio-alarm" || (templateName && templateName.includes("警报")) || (templateName && templateName.includes("气"))) {
     return [
@@ -510,7 +724,7 @@ export const getThinkingLogsForTemplate = (templateId: string, templateName?: st
       "执行《高压气体泄漏超声频段诊断》技能：检索 8kHz 以上高频持续湍流嗤嗤声，区分瞬态排气...",
       "调取《工业高分贝灾害警报标准特征库》：比对消防高亢周期扫频声、应急警笛与气动泄露谱图...",
       "调用《声学频谱信号分析与诊断 Agent》：智能研判环境噪音声级，诊断微量超声波气压泄漏...",
-      "最终研判：输出突发漏气或灾害报警声识别结果，锁定泄漏量级，并生成消防联动与隔离疏散指引..."
+      "最终研判：输出突发漏气或灾害报警声识别结果，锁定泄漏量级，并生成联动处置指引..."
     ];
   } else if (templateId === "video-patrol" || (templateName && templateName.includes("视频"))) {
     return [
@@ -531,6 +745,42 @@ export const getThinkingLogsForTemplate = (templateId: string, templateName?: st
       "决策归档：智能汇总全拓扑节点运行诊断，输出结构化安全评估报告与纠正建议清单..."
     ];
   }
+};
+
+// 从大模型返回结果中提取真实的推演步骤，并提供与真实结论紧密绑定的高质量兜底方案
+export const extractOrSynthesizeSteps = (
+  parsed: any,
+  templateName: string,
+  baseNodes: AgentNodeCall[]
+): string[] => {
+  // 1. 优先提取大模型输出的 processSteps (方案1)
+  if (parsed && Array.isArray(parsed.processSteps) && parsed.processSteps.length > 0) {
+    return parsed.processSteps.map((step: any, idx: number) => {
+      if (typeof step === "string") return step.trim();
+      if (step && typeof step === "object") {
+        return step.detail || step.summary || step.description || step.phase || JSON.stringify(step);
+      }
+      return `阶段 ${idx + 1} 研判执行完成。`;
+    });
+  }
+
+  // 2. 兜底方案 (方案2)：大模型已输出 headline / summary / riskLevel，但未包含 processSteps 字段
+  const headline = parsed?.headline || "";
+  const summary = parsed?.summary || "";
+  const riskLevel = parsed?.riskLevel || "低";
+
+  if (summary || headline) {
+    // 截取真实 summary 的第一句作为核心事实
+    const firstSentence = summary.split(/[。！？\n]/).filter(Boolean)[0] || summary.slice(0, 60);
+    return [
+      `调取并加载《${templateName}》行业标准图谱与多模态基准特征库，建立自适应空间比对矩阵。`,
+      `多维特征感知与空间扫描分析：${firstSentence || headline || "完成现场素材目标识别与特征定界"}。`,
+      `智能体会商与综合决策：结合多阶段特征完成综合评定，当前现场整体风险等级判定为【${riskLevel}】。`
+    ];
+  }
+
+  // 3. 终极兜底：使用 baseNodes 的中立默认 summary
+  return baseNodes.map((n) => n.summary || "分析节点执行完成。");
 };
 
 export const buildGeminiPrompt = (templateId: string): string => {
@@ -571,27 +821,36 @@ export const buildGeminiPrompt = (templateId: string): string => {
       });
     }
 
-    prompt += `\n【响应格式要求】
+    prompt += `\n【研判原则（必须严格遵守）】
+1. **实事求是原则**：必须完全基于用户提供的实际画面（或视频切片帧）、音频内容进行客观研判！画面/音频中真实出现什么就分析什么。如果画面是白墙、普通房间、未包含违规隐患的正常通道，请如实输出正常或未见异常，严禁凭空捏造未在画面中出现的木托盘、烟雾、人员未戴安全帽或设备损坏等虚假隐患！
+2. **步骤与结论一致性**：推演步骤必须与画面事实及最终结论完全吻合，不得前后矛盾。
+
+【响应格式要求】
 请严格按照以下步骤进行分析：
 1. 首先进行内部深度思考和步骤研判。
 2. **关键步骤**：在完成所有思考后，输出一个绝对唯一的分隔符：---
-3. **最终结论**：在分隔符 --- 之后，**只允许**输出一个扁平的、合法的 JSON 对象。
+3. **最终结论**：在分隔符 --- 之后，**只允许**输出一个合法的 JSON 对象。
 
 **严禁事项：**
 - 严禁输出嵌套的 JSON（如在 JSON 内部又开始一个新的 { ）。
-- 严禁包含 Markdown 代码块标签（\`\`\`json）。
+- 严禁包含 Markdown 代码块标签（如 \`\`\`json 或 \`\`\`）。
 - 严禁包含任何前缀（如 "Answer:"）或后缀。
 
-JSON 对象必须严格符合以下扁平结构：
+JSON 对象必须严格符合以下结构：
 {
-  "headline": "检测结论标题",
-  "riskLevel": "高 / 中 / 低",
-  "summary": "详细分析摘要（支持 \\n 换行）",
+  "headline": "检测结论标题（如：通道巡检：未见异常遮挡与隐患，或 画面为白墙无巡检对象）",
+  "riskLevel": "低 / 中 / 高",
+  "summary": "详细分析摘要（基于画面真实事实，支持 \\n 换行）",
+  "processSteps": [
+    "阶段1（样本规范与基准加载）：说明加载的标准规范与比对规则",
+    "阶段2（特征感知与目标定界）：真实描述当前画面或时序帧中提取到的要素与特征状态（正常则如实说明正常）",
+    "阶段3（多智能体会商与定级）：汇总多阶段判定，给出整体风险评级与结论依据"
+  ],
   "matchedResources": ["资源标签 1", "资源标签 2"],
   "recommendations": ["处置建议 1", "处置建议 2"]
 }
 
-注意：系统将尝试提取 --- 之后最长的合法 JSON 块。请确保格式严谨。`;
+注意：系统将提取 --- 之后的 JSON 块并自动将 processSteps 映射到现场推演节点展示。`;
 
     return prompt;
   } catch (error) {
@@ -1437,6 +1696,27 @@ export const AgentAnalysisPanel = React.forwardRef<AgentAnalysisPanelHandle, Age
                 dynamicResultText: cleanText,
               }, targetMode);
             }
+
+            // 动态回填与同步推演步骤
+            const steps = extractOrSynthesizeSteps(localResult, selectedTemplate.name, scenario.nodes);
+            updateInternalTrace((prev) => {
+              if (!prev) return null;
+              const newNodes = prev.nodes.map((node, idx) => ({
+                ...node,
+                summary: steps[idx] || steps[steps.length - 1] || node.summary
+              }));
+              return { ...prev, nodes: newNodes };
+            }, targetMode);
+
+            if (finalTraceData) {
+              finalTraceData = {
+                ...finalTraceData,
+                nodes: finalTraceData.nodes.map((node, idx) => ({
+                  ...node,
+                  summary: steps[idx] || steps[steps.length - 1] || node.summary
+                }))
+              };
+            }
           }
           apiFinished = true;
           checkAndFinalize();
@@ -1715,20 +1995,32 @@ export const AgentAnalysisPanel = React.forwardRef<AgentAnalysisPanelHandle, Age
             recommendations: (geminiResponseData.suggestions || []).map((s: any) => s.text),
           };
 
+          const steps = extractOrSynthesizeSteps(
+            { ...finalResultData, processSteps: geminiResponseData?.processSteps },
+            selectedTemplate.name,
+            scenario.nodes
+          );
+
+          updateInternalTrace((prev) => {
+            if (!prev) return null;
+            const newNodes = prev.nodes.map((node, idx) => ({
+              ...node,
+              summary: steps[idx] || steps[steps.length - 1] || node.summary
+            }));
+            return { ...prev, nodes: newNodes };
+          }, targetMode);
+
           finalTraceData = {
             id: initialTrace.id,
             mode: initialTrace.mode,
             templateId: initialTrace.templateId,
             templateName: initialTrace.templateName,
             startedAt: initialTrace.startedAt,
-            nodes: scenario.nodes.map((n, idx) => {
-              const stepDetail = currentSteps[idx] || currentSteps[currentSteps.length - 1];
-              return {
-                ...n,
-                status: "completed" as const,
-                summary: stepDetail ? stepDetail.detail : n.summary
-              };
-            }),
+            nodes: scenario.nodes.map((n, idx) => ({
+              ...n,
+              status: "completed" as const,
+              summary: steps[idx] || steps[steps.length - 1] || n.summary
+            })),
           };
 
           apiFinished = true;
@@ -1756,22 +2048,28 @@ export const AgentAnalysisPanel = React.forwardRef<AgentAnalysisPanelHandle, Age
   const callQwenAiApi = async (targetMode: AiWorkspaceTab) => {
     try {
       // 1. 获取所有要发送的素材
-      const mediaItems: { url: string; type: "image" | "video" | "audio" }[] = [];
+      const mediaItems: { url: string; type: "image" | "video" | "audio"; mimeType?: string }[] = [];
 
       if (targetMode === "offline") {
         offlineAssets.forEach(asset => {
-          if (asset.mimeType.startsWith("image/")) {
-            mediaItems.push({ url: asset.dataUrl, type: "image" });
-          } else if (asset.mimeType.startsWith("video/")) {
-            mediaItems.push({ url: asset.dataUrl, type: "video" });
-          } else if (asset.mimeType.startsWith("audio/")) {
-            mediaItems.push({ url: asset.dataUrl, type: "audio" });
+          const mime = (asset.mimeType || "").toLowerCase();
+          const name = (asset.name || "").toLowerCase();
+          const isVideo = mime.startsWith("video/") || /\.(mp4|webm|mov|mkv|avi|flv|m4v|3gp)$/i.test(name);
+          const isImage = mime.startsWith("image/") || /\.(jpg|jpeg|png|webp|gif|bmp|svg)$/i.test(name);
+          const isAudio = mime.startsWith("audio/") || /\.(mp3|wav|m4a|aac|ogg|flac)$/i.test(name);
+
+          if (isImage) {
+            mediaItems.push({ url: asset.dataUrl, type: "image", mimeType: asset.mimeType || "image/jpeg" });
+          } else if (isVideo) {
+            mediaItems.push({ url: asset.dataUrl, type: "video", mimeType: asset.mimeType || "video/mp4" });
+          } else if (isAudio) {
+            mediaItems.push({ url: asset.dataUrl, type: "audio", mimeType: asset.mimeType || "audio/wav" });
           }
         });
       } else {
-        captures.forEach(c => mediaItems.push({ url: c.image, type: "image" }));
-        videos.forEach(v => mediaItems.push({ url: v.url, type: "video" }));
-        audios.forEach(a => mediaItems.push({ url: a.url, type: "audio" }));
+        captures.forEach(c => mediaItems.push({ url: c.image, type: "image", mimeType: "image/jpeg" }));
+        videos.forEach(v => mediaItems.push({ url: v.url, type: "video", mimeType: "video/mp4" }));
+        audios.forEach(a => mediaItems.push({ url: a.url, type: "audio", mimeType: "audio/m4a" }));
       }
 
       if (mediaItems.length === 0) {
@@ -1809,19 +2107,29 @@ export const AgentAnalysisPanel = React.forwardRef<AgentAnalysisPanelHandle, Age
 
       // 动态读取当前选中的推理大模型（默认 qwen3-vl:8b）
       const selectedModel = localStorage.getItem("selected_qwen_model") || "qwen3-vl:8b";
-      const isOllama = selectedModel !== "qwen3.7-plus";
+      const storedProvider = localStorage.getItem("ai_provider");
+      const isOmniModel = selectedModel.toLowerCase().includes("omni");
+      const isQwenCloud = storedProvider === "qwen" || isOmniModel || selectedModel === "qwen3.7-plus";
+      const isOllama = !isQwenCloud;
 
-      let baseUrl = "https://ws-t4w9zybkwmpgja5b.cn-beijing.maas.aliyuncs.com/compatible-mode/v1/chat/completions";
+      let baseUrl = "https://dashscope.aliyuncs.com/compatible-mode/v1/chat/completions";
       let requestHeaders: Record<string, string> = {
         "Content-Type": "application/json",
       };
 
       if (isOllama) {
-        baseUrl = "http://127.0.0.1:11434/v1/chat/completions";
+        const storedOllamaBase = localStorage.getItem("ai_base_url") || "http://192.168.3.88:11434/v1";
+        baseUrl = storedOllamaBase.endsWith("/chat/completions") ? storedOllamaBase : `${storedOllamaBase}/chat/completions`;
         requestHeaders["Authorization"] = "Bearer ollama";
       } else {
+        const storedBase = localStorage.getItem("ai_base_url");
+        if (storedBase && storedBase.includes("aliyuncs.com")) {
+          baseUrl = storedBase.endsWith("/chat/completions") ? storedBase : `${storedBase}/chat/completions`;
+        } else if (apiKey.startsWith("sk-ws-")) {
+          baseUrl = "https://ws-t4w9zybkwmpgja5b.cn-beijing.maas.aliyuncs.com/compatible-mode/v1/chat/completions";
+          requestHeaders["X-DashScope-WorkSpace"] = "ws-t4w9zybkwmpgja5b";
+        }
         requestHeaders["Authorization"] = `Bearer ${apiKey}`;
-        requestHeaders["X-DashScope-WorkSpace"] = "ws-t4w9zybkwmpgja5b";
       }
 
       // 构造 content 数组（支持多模态及多文件并发）
@@ -1829,32 +2137,184 @@ export const AgentAnalysisPanel = React.forwardRef<AgentAnalysisPanelHandle, Age
         { type: "text", text: richPrompt || selectedTemplate.description }
       ];
 
+      // 针对 Omni 全模态模型的模态兼容分流：
+      // 1. qwen3.5-omni-plus (新一代旗舰全模态): 支持跨模态联合混传（允许 1 个视频 + 1 张图片 + 1 个音频）
+      // 2. qwen-omni-turbo (极速版全模态): 阿里云算法端严格禁止混模态 (mixed modality not applicable)，单次只能传入单一模态
+      let itemsToProcess = mediaItems;
+      if (isOmniModel && mediaItems.length > 1) {
+        const latestVideo = mediaItems.filter(m => m.type === "video").slice(-1)[0];
+        const latestImage = mediaItems.filter(m => m.type === "image").slice(-1)[0];
+        const latestAudio = mediaItems.filter(m => m.type === "audio").slice(-1)[0];
+
+        if (selectedModel === "qwen-omni-turbo") {
+          // 严格单一模态保护：优选主体素材（视频 > 图片 > 音频），避免触发百炼 mixed modality 报错
+          const selectedSingle = latestVideo || latestImage || latestAudio;
+          itemsToProcess = selectedSingle ? [selectedSingle] : [mediaItems[0]];
+          console.log("[callQwenAiApi] qwen-omni-turbo 单模态保护：自动提取主体素材:", selectedSingle?.type);
+        } else {
+          // qwen3.5-omni-plus: 各模态去重保留 1 个，允许视频 + 图片多模态联合输入
+          itemsToProcess = [latestVideo, latestImage, latestAudio].filter(Boolean) as typeof mediaItems;
+          console.log("[callQwenAiApi] qwen3.5-omni-plus 全模态联合输入:", itemsToProcess.map(m => m.type));
+        }
+      }
+
       // 转换为 Base64，远程 API 无法访问本地 blob/file URL
-      for (const item of mediaItems) {
+      for (const item of itemsToProcess) {
         let base64Data = "";
+        let detectedMime = item.mimeType || "";
+
         if (item.url.startsWith("data:")) {
           base64Data = item.url;
+          if (!detectedMime) {
+            const match = item.url.match(/^data:([^;]+);/);
+            if (match) detectedMime = match[1];
+          }
         } else {
-          const res = await fetch(item.url);
-          const blob = await res.blob();
-          base64Data = await new Promise((resolve, reject) => {
-            const reader = new FileReader();
-            reader.onloadend = () => resolve(reader.result as string);
-            reader.onerror = reject;
-            reader.readAsDataURL(blob);
-          });
+          try {
+            const res = await fetch(item.url);
+            const blob = await res.blob();
+            if (!detectedMime && blob.type) detectedMime = blob.type;
+            base64Data = await new Promise((resolve, reject) => {
+              const reader = new FileReader();
+              reader.onloadend = () => resolve(reader.result as string);
+              reader.onerror = reject;
+              reader.readAsDataURL(blob);
+            });
+          } catch (e) {
+            console.warn("[callQwenAiApi] 素材转 Base64 失败:", e);
+          }
         }
 
         if (item.type === "image") {
-          contentPayload.push({ type: "image_url", image_url: { url: base64Data } });
+          contentPayload.push({ type: "image_url", image_url: { url: base64Data || item.url } });
+        } else if (item.type === "video") {
+          console.log("[callQwenAiApi] 正在解析视频输入素材...", item.url?.slice(0, 60));
+          const finalVideoUrl = base64Data || item.url;
+          const isWebm = (detectedMime && detectedMime.includes("webm")) || finalVideoUrl.startsWith("data:video/webm") || item.url.includes(".webm");
+
+          // 核心规约：
+          // 1. 全模态模型 (qwen3.5-omni-plus, qwen-omni-turbo)：
+          //    原生支持 video_url 视频文件！
+          //    如果是 MP4（无论是本地上传/录制的 base64 还是公网 URL），直接传入原生 video_url
+          //    如果是旧版浏览器录制残留的 webm base64（百炼算法端解码会报 Invalid video file），才降级为时序拼图
+          if (isOmniModel) {
+            const isBase64 = finalVideoUrl.startsWith("data:");
+            const isTooLarge = isBase64 && finalVideoUrl.length > 10 * 1024 * 1024; // 阿里云百炼 Base64 视频 10MB 限制
+            const isBlob = finalVideoUrl.startsWith("blob:");
+
+            if (!isWebm && !isTooLarge && !isBlob) {
+              console.log("[callQwenAiApi] Omni 模型传入原生 MP4 视频载荷 video_url");
+              contentPayload.push({
+                type: "video_url",
+                video_url: { url: finalVideoUrl }
+              });
+            } else {
+              console.log("[callQwenAiApi] 检测到需转码/降级视频 (WebM、超大或Blob)，转换为标准时序矩阵图以规避百炼接口限制");
+              let frames: string[] = [];
+              try {
+                frames = await extractFramesFromVideo(item.url, 4);
+              } catch (err) {
+                console.warn("[callQwenAiApi] 视频抽取时序帧异常:", err);
+              }
+
+              if (frames.length > 0) {
+                const gridImage = await createGridImageFromFrames(frames);
+                contentPayload.push({
+                  type: "image_url",
+                  image_url: { url: gridImage }
+                });
+                contentPayload.push({
+                  type: "text",
+                  text: `【现场录像多阶段时序全景图】以上为现场视频等间距截取的 ${frames.length} 格连续时序矩阵图（包含从 T1 到 T${frames.length} 的完整动态过程与空间变化）。请仔细研判现场通道畅通情况、物理隐患及违规动态。`
+                });
+              } else if (!isBlob) {
+                contentPayload.push({
+                  type: "video_url",
+                  video_url: { url: finalVideoUrl }
+                });
+              }
+            }
+          } else {
+            // 2. 对于普通视觉模型 (qwen3.7-plus, qwen3-vl:8b 等)：
+            //    它们支持传入多张图片 (Multi-image)，通过抽取 4 帧连续高清时序帧进行综合比对
+            let frames: string[] = [];
+            try {
+              frames = await extractFramesFromVideo(item.url, 4);
+            } catch (err) {
+              console.warn("[callQwenAiApi] 视频抽取时序帧异常:", err);
+            }
+
+            if (frames.length > 0) {
+              console.log(`[callQwenAiApi] 视觉模型已提取 ${frames.length} 张高清时序关键帧传入`);
+              frames.forEach((frameBase64) => {
+                contentPayload.push({
+                  type: "image_url",
+                  image_url: { url: frameBase64 }
+                });
+              });
+              contentPayload.push({
+                type: "text",
+                text: `【现场录像时序切片】以上为现场视频等间距提取的 ${frames.length} 张连续时间帧画面，请结合前后帧的时序变化与动态行为研判隐患与合规性。`
+              });
+            } else if (item.url.startsWith("http://") || item.url.startsWith("https://")) {
+              contentPayload.push({
+                type: "video_url",
+                video_url: { url: item.url }
+              });
+            } else if (base64Data) {
+              contentPayload.push({
+                type: "video_url",
+                video_url: { url: base64Data }
+              });
+            }
+          }
+        } else if (item.type === "audio") {
+          // 仅 Omni 全模态模型（qwen3.5-omni-plus, qwen-omni-turbo 等）支持原生音频输入
+          if (isOmniModel) {
+            const cleanBase64 = base64Data.includes(";base64,") ? base64Data.split(";base64,")[1] : base64Data;
+            let audioFormat = "wav";
+            if (detectedMime.includes("mp3") || detectedMime.includes("mpeg")) audioFormat = "mp3";
+            else if (detectedMime.includes("wav")) audioFormat = "wav";
+            else if (detectedMime.includes("m4a") || detectedMime.includes("mp4") || item.url.includes(".m4a")) audioFormat = "m4a";
+            else if (detectedMime.includes("aac")) audioFormat = "aac";
+            else if (detectedMime.includes("ogg")) audioFormat = "ogg";
+            else if (detectedMime.includes("flac")) audioFormat = "flac";
+            else if (detectedMime.includes("webm")) audioFormat = "webm";
+
+            // 核心关键修复：
+            // 阿里云百炼 DashScope 兼容模式要求 input_audio.data 必须是合法的公网 URL 或以 "data:;base64," (或 "data:audio/{format};base64,") 开头的数据 URI。
+            // 若直接传入剥离前缀的纯 Base64 字符串，百炼网关会尝试将其作为 URL 解析，从而抛出：
+            // <400> InternalError.Algo.InvalidParameter: The provided URL does not appear to be valid. Ensure it is correctly formatted.
+            const audioDataUrl = (item.url.startsWith("http://") || item.url.startsWith("https://"))
+              ? item.url
+              : `data:;base64,${cleanBase64}`;
+
+            contentPayload.push({
+              type: "input_audio",
+              input_audio: {
+                data: audioDataUrl,
+                format: audioFormat
+              }
+            });
+            console.log(`[callQwenAiApi] 已装载 Omni 音频模态载荷，格式: ${audioFormat}, 数据长度: ${audioDataUrl.length}`);
+          } else {
+            console.warn(`[callQwenAiApi] 当前模型 ${selectedModel} 非 Omni 全模态模型，不支持原生音频解析，已自动忽略该音频`);
+          }
         }
-        // else if (item.type === "video") {
-        //   contentPayload.push({ type: "video_url", video_url: { url: base64Data } });
-        // } else if (item.type === "audio") {
-        //   contentPayload.push({ type: "audio_url", audio_url: { url: base64Data } });
-        // }
       }
-      contentPayload.unshift({ type: "text", text: '思考输出的文字不要超过100字，思考过程控制在5秒以内。' })
+
+      // 提示词前缀优化：如果传入了图像/视频/音频素材，统一注入多模态分析指引；仅当纯文本且为特定推理模型时才加入思考字数限制
+      const hasMedia = mediaItems.length > 0;
+      const supportsThinking = /thinking|qwq|r1/i.test(selectedModel);
+      if (hasMedia) {
+        contentPayload.unshift({
+          type: "text",
+          text: "本次分析提供了现场图像、视频时序切片或声音等多模态素材，请结合所有视听特征进行全方位深度结构化研判。"
+        });
+      } else if (supportsThinking) {
+        contentPayload.unshift({ type: "text", text: "思考输出的文字不要超过100字，思考过程控制在5秒以内。" });
+      }
+
       // Prepare messages
       const messages = [
         {
@@ -1863,43 +2323,32 @@ export const AgentAnalysisPanel = React.forwardRef<AgentAnalysisPanelHandle, Age
         }
       ];
 
-      console.log("Qwen Requesting with Key (first 15 chars):", apiKey.substring(0, 15));
+      console.log("Qwen Requesting with Key (first 15 chars):", apiKey.substring(0, 15), "Model:", selectedModel);
 
-      // 根据输入素材类型决定调用的模型
-      // qwen-omni-turbo: 支持文本、图片、音频和视频的全面多模态
-      // qwen-vl-max-latest: 支持文本、图片、视频
-      // qwen-audio-turbo: 支持文本、音频
-      // qwen3.7-plus: 纯文本
-      let targetModel = selectedModel; // 默认使用支持最全的 omni 模型
+      let targetModel = selectedModel;
 
-      const hasVideo = mediaItems.some(item => item.type === "video");
-      const hasAudio = mediaItems.some(item => item.type === "audio");
-      const hasImage = mediaItems.some(item => item.type === "image");
+      const requestBody: any = {
+        model: targetModel,
+        messages,
+        stream: true,
+        stream_options: {
+          include_usage: true
+        }
+      };
 
-      // 如果有音频或者各种混合，最安全的是用 omni-turbo
-      // 也可以根据具体情况细分：
-      // if (hasAudio && !hasVideo && !hasImage) {
-      //   targetModel = "qwen-audio-turbo"; // 纯音频可以走专门的音频模型
-      // } else if (hasVideo && !hasAudio) {
-      //   targetModel = "qwen-vl-max-latest"; // 视频+图片 可以走 VL 模型
-      // } else if (hasImage && !hasVideo && !hasAudio) {
-      //   targetModel = "qwen3.7-plus"; // 纯图片走 VL 模型
-      // }
+      // 关键适配：
+      // 1. 全模态模型（如 qwen3.5-omni-plus, qwen-omni-turbo）设置 modalities: ["text"] 以便返回文本研判；
+      // 2. 只有明确为思考链模型时才传 extra_body.enable_thinking，避免 qwen3.7-plus / qwen-vl 等视觉多模态模型被百炼接口判定为非法参数报 400
+      if (isOmniModel) {
+        requestBody.modalities = ["text"];
+      } else if (!isOllama && supportsThinking) {
+        requestBody.extra_body = { enable_thinking: true };
+      }
 
       const response = await fetch(baseUrl, {
         method: "POST",
-        headers: {
-          "Authorization": `Bearer ${apiKey}`,
-          "Content-Type": "application/json",
-          "X-DashScope-WorkSpace": "ws-t4w9zybkwmpgja5b", // 增加 Workspace ID 显式 Header
-        },
-        body: JSON.stringify({
-          model: targetModel,
-          messages,
-          stream: true,
-          // reasoning_effort: "low",
-          extra_body: { enable_thinking: true }
-        }),
+        headers: requestHeaders,
+        body: JSON.stringify(requestBody),
       });
 
       if (!response.ok) {
@@ -1916,6 +2365,7 @@ export const AgentAnalysisPanel = React.forwardRef<AgentAnalysisPanelHandle, Age
       let apiFinished = false;
       let simulationFinished = false;
       let nodesSimulationStarted = false;
+      let activeSteps: string[] | null = null;
       let finalTraceData: AgentAnalysisTrace | null = null;
       let finalResultData: AgentAnalysisResult | null = null;
       let apiError: any = null;
@@ -1973,10 +2423,10 @@ export const AgentAnalysisPanel = React.forwardRef<AgentAnalysisPanelHandle, Age
               templateId: initialTrace.templateId,
               templateName: initialTrace.templateName,
               startedAt: initialTrace.startedAt,
-              nodes: scenario.nodes.map((n) => ({
+              nodes: scenario.nodes.map((n, idx) => ({
                 ...n,
                 status: "completed" as const,
-                summary: n.summary || "分析节点执行完成。"
+                summary: (activeSteps && activeSteps[idx]) || n.summary || "分析节点执行完成。"
               })),
             };
             checkAndFinalize();
@@ -1998,12 +2448,14 @@ export const AgentAnalysisPanel = React.forwardRef<AgentAnalysisPanelHandle, Age
               if (!prev) return null;
               const newNodes = [...prev.nodes];
               const nodeData = scenario.nodes[nodeToExecuteIndex];
+              const currentStepSummary = (activeSteps && activeSteps[nodeToExecuteIndex])
+                || (nodeData ? nodeData.summary : "分析节点执行完成。");
 
               if (nodeData) {
                 newNodes[nodeToExecuteIndex] = {
                   ...newNodes[nodeToExecuteIndex],
                   status: "completed",
-                  summary: nodeData.summary || "分析节点执行完成。"
+                  summary: currentStepSummary
                 };
               }
               return { ...prev, nodes: newNodes };
@@ -2033,10 +2485,20 @@ export const AgentAnalysisPanel = React.forwardRef<AgentAnalysisPanelHandle, Age
 
         for (const line of lines) {
           if (line.startsWith("data: ")) {
-            const dataStr = line.slice(6);
+            const dataStr = line.slice(6).trim();
             if (dataStr === "[DONE]") break;
             try {
               const data = JSON.parse(dataStr);
+
+              // 检查服务端是否在流中返回了异常信息
+              if (data.error) {
+                const errMsg = data.error.message || data.error.code || JSON.stringify(data.error);
+                throw new Error(errMsg);
+              }
+              if (data.code && data.message && String(data.code) !== "200") {
+                throw new Error(`[${data.code}] ${data.message}`);
+              }
+
               const delta = data.choices?.[0]?.delta;
 
               if (delta) {
@@ -2048,20 +2510,28 @@ export const AgentAnalysisPanel = React.forwardRef<AgentAnalysisPanelHandle, Age
                 }
 
                 if (delta.content) {
-                  // 深度思考完毕，立即响应分析过程
+                  // 收到第一包内容，立即启动节点仿真并流式填充内容
                   startNodesSimulation();
                   fullContent += delta.content;
                 }
               }
-            } catch (e) {
+            } catch (e: any) {
+              if (e.message && !e.message.includes("Unexpected token")) {
+                apiError = e;
+              }
               console.error("Error parsing Qwen stream chunk:", e);
             }
           }
         }
       }
 
-      // Ensure nodes simulation is started just in case reasoning was empty or ended
+      // 确保节点执行结束逻辑被触发
       startNodesSimulation();
+
+      // 保护机制：如果流读取完毕但没有任何文本内容返回
+      if (!fullContent && !apiError) {
+        throw new Error("千问模型未返回任何分析内容，请检查模型权限、素材文件大小或 API Key 状态。");
+      }
 
       // After stream finishes, parse fullContent for JSON
       const tryParseJson = (str: string): any => {
@@ -2086,6 +2556,10 @@ export const AgentAnalysisPanel = React.forwardRef<AgentAnalysisPanelHandle, Age
       };
 
       const parsed = tryParseJson(fullContent);
+      // 方案1 + 兜底方案：动态提取真实步骤，若缺失则智能合成自洽步骤
+      const steps = extractOrSynthesizeSteps(parsed, selectedTemplate.name, scenario.nodes);
+      activeSteps = steps;
+
       if (parsed) {
         finalResultData = {
           headline: parsed.headline || "分析完成",
@@ -2102,6 +2576,26 @@ export const AgentAnalysisPanel = React.forwardRef<AgentAnalysisPanelHandle, Age
           riskLevel: "低",
           matchedResources: [],
           recommendations: [],
+        };
+      }
+
+      // 核心机制：将真实/自洽步骤全面覆盖回填到当前正在展示的 nodes 与 finalTraceData
+      updateInternalTrace((prev) => {
+        if (!prev) return null;
+        const newNodes = prev.nodes.map((node, idx) => ({
+          ...node,
+          summary: steps[idx] || steps[steps.length - 1] || node.summary
+        }));
+        return { ...prev, nodes: newNodes };
+      }, targetMode);
+
+      if (finalTraceData) {
+        finalTraceData = {
+          ...finalTraceData,
+          nodes: finalTraceData.nodes.map((node, idx) => ({
+            ...node,
+            summary: steps[idx] || steps[steps.length - 1] || node.summary
+          }))
         };
       }
 

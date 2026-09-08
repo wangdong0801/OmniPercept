@@ -1,4 +1,4 @@
-import { useState, useEffect } from "react";
+import { useState, useEffect, useRef } from "react";
 import {
   Sparkles,
   History,
@@ -21,7 +21,13 @@ import {
   Settings,
   Cpu,
   TrendingUp,
-  Activity
+  Activity,
+  Brain,
+  Cloud,
+  Check,
+  ChevronDown,
+  Edit2,
+  X
 } from "lucide-react";
 import { SCENARIOS, ScenarioSelector } from "./components/ScenarioSelector";
 import { FileUploader } from "./components/FileUploader";
@@ -34,6 +40,50 @@ import { Scenario, AnalysisResult, HistoryRecord } from "./types";
 import { templatesToScenarios, getStoredConfig } from "./lib/configStore";
 import { analyzeWithGemini } from "./utils/geminiService";
 import { loadHistoryRecords, saveHistoryRecordLocally, deleteHistoryRecordLocally } from "./utils/historyService";
+
+// 常用可选模型候选列表（供界面下拉选择与切换）
+const AVAILABLE_MODELS = [
+  {
+    id: "qwen3.5-omni-plus",
+    name: "qwen3.5-omni-plus",
+    tag: "新一代全模态",
+    category: "cloud" as const,
+    provider: "qwen" as const,
+    desc: "首选推荐：支持【视频+图片+音频】多模态联合输入深度研判"
+  },
+  {
+    id: "qwen-omni-turbo",
+    name: "qwen-omni-turbo",
+    tag: "全模态极速",
+    category: "cloud" as const,
+    provider: "qwen" as const,
+    desc: "低延迟极速：单次仅支持单一模态（单视频或单图，不可图视混传）"
+  },
+  {
+    id: "qwen3.7-plus",
+    name: "qwen3.7-plus",
+    tag: "云端多模态",
+    category: "cloud" as const,
+    provider: "qwen" as const,
+    desc: "云端旗舰视觉模型，支持【图像+视频时序帧】分析"
+  },
+  {
+    id: "qwen3-vl:8b",
+    name: "qwen3-vl:8b",
+    tag: "本地视觉",
+    category: "local" as const,
+    provider: "ollama" as const,
+    desc: "Ollama 本地视觉，专精【工业图像+视频抽帧】"
+  },
+  {
+    id: "qwen3.5:9b",
+    name: "qwen3.5:9b",
+    tag: "纯文本模型",
+    category: "local" as const,
+    provider: "ollama" as const,
+    desc: "通用语言模型，仅支持【文本核验】，不分析视频"
+  }
+];
 
 export default function App() {
   // Main view navigation tab
@@ -94,9 +144,124 @@ export default function App() {
   const [showQwenApiKeyPlain, setShowQwenApiKeyPlain] = useState<boolean>(false);
 
   // AI model switcher mode
-  const [aiMode, setAiMode] = useState<"mock" | "local" | "gemini" | "qwen">(() => {
-    return (localStorage.getItem("ultron_ai_mode_v2") as "mock" | "local" | "gemini" | "qwen") || "qwen";
+  const [aiMode, setAiMode] = useState<"gemini" | "qwen">(() => {
+    const saved = localStorage.getItem("ultron_ai_mode_v2");
+    if (saved === "gemini" || saved === "qwen") return saved;
+    return "qwen";
   });
+
+  // 模型选择器状态
+  const [showModelDropdown, setShowModelDropdown] = useState<boolean>(false);
+  const [currentModelName, setCurrentModelName] = useState<string>(() => {
+    return localStorage.getItem("selected_qwen_model") || localStorage.getItem("ai_model_name") || "qwen3-vl:8b";
+  });
+  const modelDropdownRef = useRef<HTMLDivElement>(null);
+
+  // 本地 Ollama 服务 IP 和端口配置
+  const [localIp, setLocalIp] = useState<string>(() => {
+    const savedIp = localStorage.getItem("local_ollama_ip");
+    if (savedIp) return savedIp;
+    const storedBase = localStorage.getItem("local_ollama_base_url") || localStorage.getItem("ai_base_url") || "";
+    if (storedBase) {
+      try {
+        const cleaned = storedBase.replace(/^https?:\/\//, "");
+        const hostPort = cleaned.split("/")[0];
+        const [ip] = hostPort.split(":");
+        if (ip && ip !== "dashscope.aliyuncs.com" && ip !== "ws-t4w9zybkwmpgja5b.cn-beijing.maas.aliyuncs.com") {
+          return ip;
+        }
+      } catch (e) {
+        console.error(e);
+      }
+    }
+    return "127.0.0.1";
+  });
+
+  const [localPort, setLocalPort] = useState<string>(() => {
+    const savedPort = localStorage.getItem("local_ollama_port");
+    if (savedPort) return savedPort;
+    const storedBase = localStorage.getItem("local_ollama_base_url") || localStorage.getItem("ai_base_url") || "";
+    if (storedBase) {
+      try {
+        const cleaned = storedBase.replace(/^https?:\/\//, "");
+        const hostPort = cleaned.split("/")[0];
+        const parts = hostPort.split(":");
+        if (parts.length > 1 && parts[1]) {
+          return parts[1];
+        }
+      } catch (e) {
+        console.error(e);
+      }
+    }
+    return "11434";
+  });
+
+  const [showLocalServerModal, setShowLocalServerModal] = useState<boolean>(false);
+  const [tempLocalIp, setTempLocalIp] = useState<string>("");
+  const [tempLocalPort, setTempLocalPort] = useState<string>("");
+
+  const saveLocalServerConfig = (ipVal: string, portVal: string) => {
+    let cleanIp = ipVal.trim().replace(/^https?:\/\//, "").replace(/\/.*$/, "");
+    let cleanPort = portVal.trim();
+    if (cleanIp.includes(":")) {
+      const parts = cleanIp.split(":");
+      cleanIp = parts[0];
+      if (parts[1]) cleanPort = parts[1];
+    }
+    if (!cleanIp) cleanIp = "127.0.0.1";
+    if (!cleanPort) cleanPort = "11434";
+
+    setLocalIp(cleanIp);
+    setLocalPort(cleanPort);
+
+    const fullUrl = `http://${cleanIp}:${cleanPort}/v1`;
+    localStorage.setItem("local_ollama_ip", cleanIp);
+    localStorage.setItem("local_ollama_port", cleanPort);
+    localStorage.setItem("local_ollama_base_url", fullUrl);
+
+    const currentModelObj = AVAILABLE_MODELS.find(m => m.id === currentModelName);
+    const isLocalProvider = currentModelObj?.provider === "ollama" || localStorage.getItem("ai_provider") === "ollama";
+    if (isLocalProvider) {
+      localStorage.setItem("ai_base_url", fullUrl);
+    }
+  };
+
+  const selectModel = (modelId: string) => {
+    if (hasActiveTask) {
+      // alert("自动分析正在运行中，无法切换大模型！请先在实时分析控制面板中关闭自动分析。");
+      return;
+    }
+    const target = AVAILABLE_MODELS.find(m => m.id === modelId);
+    if (target?.provider === "qwen") {
+      localStorage.setItem("ai_provider", "qwen");
+      const currentKey = localStorage.getItem("qwen_api_key") || "";
+      if (currentKey.startsWith("sk-ws-")) {
+        localStorage.setItem("ai_base_url", "https://ws-t4w9zybkwmpgja5b.cn-beijing.maas.aliyuncs.com/compatible-mode/v1");
+      } else {
+        localStorage.setItem("ai_base_url", "https://dashscope.aliyuncs.com/compatible-mode/v1");
+      }
+    } else {
+      localStorage.setItem("ai_provider", "ollama");
+      const localUrl = localStorage.getItem("local_ollama_base_url") || `http://${localIp}:${localPort}/v1`;
+      localStorage.setItem("ai_base_url", localUrl);
+    }
+    localStorage.setItem("selected_qwen_model", modelId);
+    localStorage.setItem("ai_model_name", modelId);
+    setCurrentModelName(modelId);
+    setAiMode("qwen");
+    setShowModelDropdown(false);
+  };
+
+  // 点击外部关闭下拉菜单
+  useEffect(() => {
+    const handleClickOutside = (e: MouseEvent) => {
+      if (modelDropdownRef.current && !modelDropdownRef.current.contains(e.target as Node)) {
+        setShowModelDropdown(false);
+      }
+    };
+    document.addEventListener("mousedown", handleClickOutside);
+    return () => document.removeEventListener("mousedown", handleClickOutside);
+  }, []);
 
   const [hasActiveTask, setHasActiveTask] = useState<boolean>(() => {
     return !!localStorage.getItem("active_recording_task");
@@ -364,10 +529,9 @@ export default function App() {
 
           </div>
 
-          {/* AI Mode Selector */}
-          <div className="flex bg-[#111827]/80 border border-slate-850 rounded-xl p-0.5 mr-1 gap-0.5">
+          {/* AI Mode & Model Selector */}
+          <div className="relative flex bg-[#111827]/80 border border-slate-850 rounded-xl p-0.5 mr-1 gap-1 items-center" ref={modelDropdownRef}>
             {[
-              { id: "mock", label: "模拟数据" },
               { id: "gemini", label: "Gemini模型" },
               { id: "qwen", label: "千问大模型" },
             ].map((option) => (
@@ -392,6 +556,159 @@ export default function App() {
                 {option.label}
               </button>
             ))}
+
+            {/* 模型选择器按钮 (Model Selector Button) */}
+            <div>
+              <button
+                type="button"
+                onClick={() => {
+                  if (hasActiveTask) {
+                    alert("自动分析正在运行中，无法切换大模型！请先在实时分析控制面板中关闭自动分析。");
+                    return;
+                  }
+                  setShowModelDropdown(prev => !prev);
+                }}
+                className="px-2.5 py-1 rounded-lg bg-slate-800 hover:bg-slate-700 border border-slate-700/80 text-white text-xs font-medium transition-all flex items-center gap-1.5 cursor-pointer shadow-xs active:scale-95"
+                title="点击切换推理大模型"
+              >
+                <Brain className="w-3.5 h-3.5 text-purple-400" />
+                <span className="font-bold text-purple-300 truncate max-w-[140px] font-mono text-[11px]">
+                  {currentModelName}
+                </span>
+                <ChevronDown
+                  className={`w-3.5 h-3.5 text-slate-400 transition-transform duration-200 ${showModelDropdown ? "rotate-180" : ""
+                    }`}
+                />
+              </button>
+            </div>
+
+            {/* 模型下拉菜单（左对齐到 [Gemini模型] 外层容器左边缘） */}
+            {showModelDropdown && (
+              <div className="absolute right-0 top-full mt-1.5 w-80 bg-[#192233] border border-slate-700 rounded-xl shadow-2xl z-50 p-2 space-y-1.5 animate-fade-in backdrop-blur-md">
+                <div className="px-2 py-1 text-[11px] font-bold text-slate-400 border-b border-slate-700/60 flex items-center justify-between">
+                  <span>选择 AI 推理模型底座</span>
+                  <span className="text-[10px] text-purple-400 font-mono">
+                    {AVAILABLE_MODELS.find(m => m.id === currentModelName)?.category === "cloud" ? "DashScope 云端" : "Ollama 本地"}
+                  </span>
+                </div>
+
+                <div className="max-h-80 overflow-y-auto space-y-2.5 pr-0.5 custom-scrollbar">
+                  {/* 1. 本地模型分组 */}
+                  <div className="space-y-1">
+                    <div className="flex items-center justify-between px-2 py-1 text-[10px] font-bold text-emerald-400 bg-emerald-950/40 rounded border border-emerald-800/30">
+                      <span className="flex items-center gap-1.5 shrink-0">
+                        <Cpu className="w-3 h-3 text-emerald-400" />
+                        本地私有模型 (Ollama)
+                      </span>
+
+                      <button
+                        type="button"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          setTempLocalIp(localIp);
+                          setTempLocalPort(localPort);
+                          setShowModelDropdown(false);
+                          setShowLocalServerModal(true);
+                        }}
+                        className="flex items-center gap-1 text-[9px] text-emerald-300 font-mono bg-emerald-900/50 hover:bg-emerald-800/80 px-2 py-0.5 rounded border border-emerald-700/60 transition-all cursor-pointer shadow-xs active:scale-95 group"
+                        title="点击配置本地 Ollama 服务 IP 和端口"
+                      >
+                        <span className="text-emerald-400/80">服务:</span>
+                        <span className="font-bold underline decoration-emerald-500/40 underline-offset-2">{localIp}:{localPort}</span>
+                        <Settings className="w-2.5 h-2.5 text-emerald-400 group-hover:rotate-45 transition-transform" />
+                      </button>
+                    </div>
+
+                    {AVAILABLE_MODELS.filter(m => m.category === "local").map((m) => (
+                      <div
+                        key={m.id}
+                        onClick={() => selectModel(m.id)}
+                        className={`p-2 rounded-lg transition-all cursor-pointer flex items-start justify-between gap-2 border ${currentModelName === m.id
+                          ? "bg-purple-600/20 border-purple-500/50 text-white shadow-xs"
+                          : "hover:bg-slate-800/80 border-transparent text-slate-300"
+                          }`}
+                      >
+                        <div className="flex items-start gap-2 min-w-0 flex-1">
+                          <Cpu
+                            className={`w-4 h-4 shrink-0 mt-0.5 ${currentModelName === m.id ? "text-purple-400" : "text-emerald-400"
+                              }`}
+                          />
+                          <div className="flex flex-col min-w-0 flex-1">
+                            <div className="flex items-center gap-1.5 flex-wrap">
+                              <span
+                                className={`text-xs font-medium font-mono ${currentModelName === m.id ? "text-purple-300 font-bold" : ""
+                                  }`}
+                              >
+                                {m.name}
+                              </span>
+                              {/* <span className={`text-[9px] px-1.5 py-0.2 rounded font-medium ${m.id.includes("vl")
+                                ? "bg-emerald-500/20 text-emerald-300 border border-emerald-500/30"
+                                : "bg-slate-700/60 text-slate-400 border border-slate-600/50"
+                                }`}>
+                                {m.tag}
+                              </span> */}
+                            </div>
+                            <span className="text-[10px] text-slate-400 leading-relaxed mt-0.5 break-words block">{m.desc}</span>
+                          </div>
+                        </div>
+                        {currentModelName === m.id && (
+                          <Check className="w-4 h-4 text-purple-400 shrink-0 mt-0.5" />
+                        )}
+                      </div>
+                    ))}
+                  </div>
+
+                  {/* 2. 云端大模型分组 */}
+                  <div className="space-y-1 pt-1.5 border-t border-slate-700/60">
+                    <div className="flex items-center justify-between px-2 py-1 text-[10px] font-bold text-sky-400 bg-sky-950/40 rounded border border-sky-800/30">
+                      <span className="flex items-center gap-1.5">
+                        <Cloud className="w-3 h-3 text-sky-400" />
+                        云端大模型 (DashScope API)
+                      </span>
+                      <span className="text-[9px] text-sky-300/80 font-normal">多模态旗舰</span>
+                    </div>
+
+                    {AVAILABLE_MODELS.filter(m => m.category === "cloud").map((m) => (
+                      <div
+                        key={m.id}
+                        onClick={() => selectModel(m.id)}
+                        className={`p-2 rounded-lg transition-all cursor-pointer flex items-start justify-between gap-2 border ${currentModelName === m.id
+                          ? "bg-purple-600/20 border-purple-500/50 text-white shadow-xs"
+                          : "hover:bg-slate-800/80 border-transparent text-slate-300"
+                          }`}
+                      >
+                        <div className="flex items-start gap-2 min-w-0 flex-1">
+                          <Cloud
+                            className={`w-4 h-4 shrink-0 mt-0.5 ${currentModelName === m.id ? "text-purple-400" : "text-sky-400"
+                              }`}
+                          />
+                          <div className="flex flex-col min-w-0 flex-1">
+                            <div className="flex items-center gap-1.5 flex-wrap">
+                              <span
+                                className={`text-xs font-medium font-mono ${currentModelName === m.id ? "text-purple-300 font-bold" : ""
+                                  }`}
+                              >
+                                {m.name}
+                              </span>
+                              {/* <span className={`text-[9px] px-1.5 py-0.2 rounded font-medium ${m.id.includes("plus")
+                                ? "bg-purple-500/20 text-purple-300 border border-purple-500/30"
+                                : "bg-sky-500/15 text-sky-300 border border-sky-500/30"
+                                }`}>
+                                {m.tag}
+                              </span> */}
+                            </div>
+                            <span className="text-[10px] text-slate-400 leading-relaxed mt-0.5 break-words block">{m.desc}</span>
+                          </div>
+                        </div>
+                        {currentModelName === m.id && (
+                          <Check className="w-4 h-4 text-purple-400 shrink-0 mt-0.5" />
+                        )}
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              </div>
+            )}
           </div>
 
           {/* API Key Configuration Button */}
@@ -401,6 +718,8 @@ export default function App() {
             onClick={() => {
               setTempApiKey(userApiKey);
               setTempQwenApiKey(qwenApiKey);
+              setTempLocalIp(localIp);
+              setTempLocalPort(localPort);
               setShowKeyModal(true);
             }}
             className={`px-3 py-2 text-xs font-semibold rounded-xl border flex items-center gap-1.5 transition-all cursor-pointer ${(userApiKey || qwenApiKey)
@@ -738,6 +1057,38 @@ export default function App() {
               </p>
             </div>
 
+            {/* Local Ollama IP & Port Configuration */}
+            <div className="space-y-2 pt-1 border-t border-slate-800/80">
+              <label className="block text-[11px] font-bold text-emerald-400 uppercase tracking-wider flex items-center justify-between">
+                <span>本地请求 IP &amp; 端口 (Ollama)</span>
+                <span className="text-[10px] text-emerald-500/80 font-normal font-mono">http://{tempLocalIp || "127.0.0.1"}:{tempLocalPort || "11434"}/v1</span>
+              </label>
+              <div className="grid grid-cols-3 gap-2">
+                <div className="col-span-2 relative flex items-center">
+                  <input
+                    type="text"
+                    placeholder="IP (例如 127.0.0.1)"
+                    value={tempLocalIp}
+                    onChange={(e) => setTempLocalIp(e.target.value)}
+                    className="w-full bg-slate-950 border border-slate-800 rounded-xl py-2.5 px-3 text-xs text-emerald-300 placeholder:text-slate-500 focus:outline-none focus:border-emerald-500 font-mono"
+                  />
+                </div>
+                <div className="relative flex items-center">
+                  <input
+                    type="text"
+                    placeholder="端口 (默认 11434)"
+                    value={tempLocalPort}
+                    onChange={(e) => setTempLocalPort(e.target.value)}
+                    className="w-full bg-slate-950 border border-slate-800 rounded-xl py-2.5 px-3 text-xs text-emerald-300 placeholder:text-slate-500 focus:outline-none focus:border-emerald-500 font-mono"
+                  />
+                </div>
+              </div>
+              <p className="text-[10px] text-slate-500 flex items-center gap-1">
+                <Info className="h-3 w-3 shrink-0 text-emerald-500/80" />
+                设置局域网或本机 Ollama 服务请求 API 地址
+              </p>
+            </div>
+
             <div className="flex items-center justify-between gap-3 pt-2">
               <button
                 type="button"
@@ -791,6 +1142,9 @@ export default function App() {
                       setQwenApiKey("");
                     }
 
+                    // Save Local Ollama IP & Port
+                    saveLocalServerConfig(tempLocalIp, tempLocalPort);
+
                     setShowKeyModal(false);
                     checkHealth();
                   }}
@@ -799,6 +1153,110 @@ export default function App() {
                   保存配置
                 </button>
               </div>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Local Ollama Server Configuration Modal */}
+      {showLocalServerModal && (
+        <div className="fixed inset-0 bg-black/75 backdrop-blur-xs flex items-center justify-center z-[100] p-4 animate-fade-in">
+          <div className="bg-[#111827] border border-slate-700 rounded-2xl max-w-md w-full p-6 shadow-2xl space-y-5 animate-scale-up">
+            {/* Modal Header */}
+            <div className="flex items-center justify-between border-b border-slate-800 pb-3">
+              <div className="flex items-center gap-2.5">
+                <div className="w-8 h-8 rounded-lg bg-emerald-950/60 border border-emerald-800/60 flex items-center justify-center text-emerald-400">
+                  <Cpu className="w-4 h-4" />
+                </div>
+                <div>
+                  <h3 className="text-sm font-bold text-slate-100">本地 Ollama 服务配置</h3>
+                  <p className="text-[11px] text-slate-400">配置局域网或本机部署的 Ollama 推理服务</p>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => setShowLocalServerModal(false)}
+                className="text-slate-400 hover:text-slate-200 p-1.5 rounded-lg hover:bg-slate-800 transition-colors cursor-pointer"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            {/* API URL Preview Box */}
+            <div className="bg-slate-950/80 border border-emerald-900/40 rounded-xl p-3.5 space-y-1.5">
+              <div className="text-[10px] font-bold text-emerald-400 uppercase tracking-wider flex items-center justify-between">
+                <span>请求完整接口地址 (Base URL)</span>
+                <span className="text-[9px] px-1.5 py-0.5 bg-emerald-500/20 text-emerald-300 rounded font-normal font-mono">/v1 API 兼容</span>
+              </div>
+              <div className="text-xs text-emerald-300 font-mono break-all font-semibold bg-emerald-950/30 p-2 rounded-lg border border-emerald-900/30">
+                http://{tempLocalIp || "127.0.0.1"}:{tempLocalPort || "11434"}/v1
+              </div>
+            </div>
+
+            {/* Form Fields */}
+            <div className="space-y-3.5">
+              <div className="grid grid-cols-3 gap-3">
+                <div className="col-span-2 space-y-1.5">
+                  <label className="block text-[11px] font-bold text-slate-300">
+                    服务 IP 地址
+                  </label>
+                  <input
+                    type="text"
+                    placeholder="例如 127.0.0.1 或局域网 IP"
+                    value={tempLocalIp}
+                    onChange={(e) => setTempLocalIp(e.target.value)}
+                    className="w-full bg-slate-950 border border-slate-800 focus:border-emerald-500 rounded-xl py-2.5 px-3 text-xs text-emerald-300 placeholder:text-slate-600 focus:outline-none font-mono"
+                  />
+                </div>
+                <div className="space-y-1.5">
+                  <label className="block text-[11px] font-bold text-slate-300">
+                    端口
+                  </label>
+                  <input
+                    type="text"
+                    placeholder="默认 11434"
+                    value={tempLocalPort}
+                    onChange={(e) => setTempLocalPort(e.target.value)}
+                    className="w-full bg-slate-950 border border-slate-800 focus:border-emerald-500 rounded-xl py-2.5 px-3 text-xs text-emerald-300 placeholder:text-slate-600 focus:outline-none font-mono"
+                  />
+                </div>
+              </div>
+
+              {/* Quick restore preset */}
+              <div className="flex items-center justify-between text-[11px] pt-0.5">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setTempLocalIp("127.0.0.1");
+                    setTempLocalPort("11434");
+                  }}
+                  className="text-[11px] text-slate-400 hover:text-emerald-400 transition-colors flex items-center gap-1 cursor-pointer"
+                >
+                  ↺ 恢复本机默认 (127.0.0.1:11434)
+                </button>
+                <span className="text-[10px] text-slate-500">支持局域网内多台机器共享</span>
+              </div>
+            </div>
+
+            {/* Actions */}
+            <div className="flex items-center justify-end gap-2.5 pt-3 border-t border-slate-800/80">
+              <button
+                type="button"
+                onClick={() => setShowLocalServerModal(false)}
+                className="px-4 py-2.5 bg-slate-800 hover:bg-slate-750 text-slate-300 border border-slate-700 rounded-xl text-xs font-semibold transition-colors cursor-pointer"
+              >
+                取消
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  saveLocalServerConfig(tempLocalIp, tempLocalPort);
+                  setShowLocalServerModal(false);
+                }}
+                className="px-5 py-2.5 bg-emerald-600 hover:bg-emerald-500 text-white rounded-xl text-xs font-bold transition-all shadow-md shadow-emerald-900/30 cursor-pointer"
+              >
+                保存并应用
+              </button>
             </div>
           </div>
         </div>

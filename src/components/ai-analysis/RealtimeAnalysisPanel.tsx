@@ -206,6 +206,7 @@ export const RealtimeAnalysisPanel = React.forwardRef<RealtimeAnalysisPanelHandl
   const mediaRecorderRef = useRef<MediaRecorder | null>(null);
   const recordedChunksRef = useRef<Blob[]>([]);
   const recordingTimerRef = useRef<number | null>(null);
+  const recordingMimeTypeRef = useRef<string>("video/mp4");
   const resizeObserverRef = useRef<ResizeObserver | null>(null);
   const mutationObserverRef = useRef<MutationObserver | null>(null);
   const windowResizeHandlerRef = useRef<(() => void) | null>(null);
@@ -389,11 +390,20 @@ export const RealtimeAnalysisPanel = React.forwardRef<RealtimeAnalysisPanelHandl
       if (stream.getTracks().length === 0) return;
 
       recordedChunksRef.current = [];
-      const mimeType = MediaRecorder.isTypeSupported('video/webm;codecs=vp9')
-        ? 'video/webm;codecs=vp9'
-        : MediaRecorder.isTypeSupported('video/webm;codecs=vp8')
-          ? 'video/webm;codecs=vp8'
-          : 'video/webm';
+      // 优先探测并使用原生 MP4 编码（H.264/AAC），若当前浏览器环境不支持则平滑降级至 WebM
+      const mimeType = MediaRecorder.isTypeSupported('video/mp4;codecs=avc1,mp4a.40.2')
+        ? 'video/mp4;codecs=avc1,mp4a.40.2'
+        : MediaRecorder.isTypeSupported('video/mp4;codecs=avc1')
+          ? 'video/mp4;codecs=avc1'
+          : MediaRecorder.isTypeSupported('video/mp4')
+            ? 'video/mp4'
+            : MediaRecorder.isTypeSupported('video/webm;codecs=vp9')
+              ? 'video/webm;codecs=vp9'
+              : MediaRecorder.isTypeSupported('video/webm;codecs=vp8')
+                ? 'video/webm;codecs=vp8'
+                : 'video/webm';
+
+      recordingMimeTypeRef.current = mimeType;
 
       const recorder = new MediaRecorder(stream, {
         mimeType,
@@ -438,7 +448,10 @@ export const RealtimeAnalysisPanel = React.forwardRef<RealtimeAnalysisPanelHandl
         }
 
         if (recordedChunksRef.current.length > 0) {
-          const blob = new Blob(recordedChunksRef.current, { type: 'video/webm' });
+          // 根据实际录制器或探测到的 MIME 类型准确封装 Blob
+          const actualMime = recorder?.mimeType || recordingMimeTypeRef.current || 'video/mp4';
+          const cleanMime = actualMime.split(';')[0];
+          const blob = new Blob(recordedChunksRef.current, { type: cleanMime });
           const url = URL.createObjectURL(blob);
           resolve(url);
         } else {
