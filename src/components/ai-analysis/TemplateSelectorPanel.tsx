@@ -154,7 +154,7 @@ export const TemplateSelectorPanel: React.FC<TemplateSelectorPanelProps> = ({
                 <div className="relative z-10 h-full flex flex-col w-full">
                   <div className="mb-3 flex items-start justify-between gap-3">
                     <div className="space-y-1 min-w-0 flex-1">
-                      <div className={`text-base font-bold transition-colors duration-300 line-clamp-1 ${isSelected ? "text-blue-400" : isPending ? "text-amber-400" : "text-slate-100 group-hover:text-blue-400"
+                      <div title={template.name} className={`text-base font-bold transition-colors duration-300 line-clamp-1 ${isSelected ? "text-blue-400" : isPending ? "text-amber-400" : "text-slate-100 group-hover:text-blue-400"
                         }`}>
                         {template.name}
                       </div>

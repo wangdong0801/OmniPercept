@@ -3,7 +3,7 @@ import { AgentTemplate } from "../../types";
 export const AGENT_TEMPLATES: AgentTemplate[] = [
   {
     id: "gas-meter-photo1",
-    name: "1. 燃气表 - 照片1",
+    name: "燃气表 · 数显读数与管网气密性研判",
     description: "分析要点：燃气数显表数值、压力表数值、甲烷浓度关联研判",
     agents: ["燃气表与压力表读数研判 Agent", "甲烷气体泄露感知 Agent"],
     videoLibraries: [],
@@ -45,7 +45,7 @@ export const AGENT_TEMPLATES: AgentTemplate[] = [
   },
   {
     id: "gas-meter-photo2",
-    name: "2. 燃气表 - 照片2",
+    name: "燃气表 · 压力复核与多源泄漏研判",
     description: "分析要点：燃气数显表数值、压力表数值、甲烷浓度关联研判",
     agents: ["燃气表与压力表读数研判 Agent", "甲烷气体泄露感知 Agent"],
     videoLibraries: [],
@@ -87,7 +87,7 @@ export const AGENT_TEMPLATES: AgentTemplate[] = [
   },
   {
     id: "motor1-photo1",
-    name: "3. 电机1 - 照片1",
+    name: "电机1 · 机械外观与运行状态视觉研判",
     description: "分析要点：电机运行情况是否正常",
     agents: ["电机运行状态研判 Agent"],
     videoLibraries: [],
@@ -122,7 +122,7 @@ export const AGENT_TEMPLATES: AgentTemplate[] = [
   },
   {
     id: "motor1-video",
-    name: "4. 电机1 - 视频",
+    name: "电机1 · 动态运转与声纹异响多模态诊断",
     description: "分析要点：电机运行情况是否正常、声纹是否正常",
     agents: ["电机声纹与视频诊断 Agent"],
     videoLibraries: ["电机1运转动态视频库"],
@@ -157,7 +157,7 @@ export const AGENT_TEMPLATES: AgentTemplate[] = [
   },
   {
     id: "motor1-photo2",
-    name: "5. 电机1 - 照片2",
+    name: "电机1 · 基座地面渗漏与油污排查",
     description: "分析要点：地面是否有油污和水渍泄漏",
     agents: ["地面渗漏排查 Agent"],
     videoLibraries: [],
@@ -192,7 +192,7 @@ export const AGENT_TEMPLATES: AgentTemplate[] = [
   },
   {
     id: "motor2-photo1",
-    name: "6. 电机2 - 照片1",
+    name: "电机2 · 机械外观与运行状态视觉研判",
     description: "分析要点：电机运行情况是否正常",
     agents: ["电机运行状态研判 Agent"],
     videoLibraries: [],
@@ -227,7 +227,7 @@ export const AGENT_TEMPLATES: AgentTemplate[] = [
   },
   {
     id: "motor2-photo2",
-    name: "7. 电机2 - 照片2",
+    name: "电机2 · 基座地面渗漏与油污排查",
     description: "分析要点：地面是否有油污和水渍泄漏",
     agents: ["地面渗漏排查 Agent"],
     videoLibraries: [],
@@ -262,7 +262,7 @@ export const AGENT_TEMPLATES: AgentTemplate[] = [
   },
   {
     id: "motor3-photo1",
-    name: "8. 电机3 - 照片1",
+    name: "电机3 · 机械外观与运行状态视觉研判",
     description: "分析要点：电机运行情况是否正常",
     agents: ["电机运行状态研判 Agent"],
     videoLibraries: [],
@@ -297,7 +297,7 @@ export const AGENT_TEMPLATES: AgentTemplate[] = [
   },
   {
     id: "motor3-photo2",
-    name: "9. 电机3 - 照片2",
+    name: "电机3 · 基座地面渗漏与油污排查",
     description: "分析要点：地面是否有油污和水渍泄漏",
     agents: ["地面渗漏排查 Agent"],
     videoLibraries: [],
@@ -332,7 +332,7 @@ export const AGENT_TEMPLATES: AgentTemplate[] = [
   },
   {
     id: "cabinet-photo1",
-    name: "10. 配电柜 - 照片1",
+    name: "配电柜 · 柜门闭合与密闭安全检查",
     description: "分析要点：电控柜门是否正常关闭",
     agents: ["配电柜闭合检查 Agent"],
     videoLibraries: [],
@@ -367,7 +367,7 @@ export const AGENT_TEMPLATES: AgentTemplate[] = [
   },
   {
     id: "cabinet-photo2",
-    name: "11. 配电柜 - 照片2",
+    name: "配电柜 · 电源指示灯与报警状态研判",
     description: "分析要点：电源亮绿灯与报警灯异常点亮排查",
     agents: ["配电柜指示灯研判 Agent"],
     videoLibraries: [],

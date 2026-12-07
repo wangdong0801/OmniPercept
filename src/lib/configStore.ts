@@ -290,7 +290,7 @@ export const DEFAULT_SAMPLES: SampleLibrary[] = [
 export const DEFAULT_TEMPLATES: AnalysisTemplate[] = [
   {
     id: "gas-meter-photo1",
-    name: "1. 燃气表 - 照片1",
+    name: "燃气表 · 数显读数与管网气密性研判",
     description: "分析要点：燃气数显表数值、压力表数值、甲烷浓度关联研判",
     type: "image",
     agentId: "agent-meter",
@@ -309,7 +309,7 @@ export const DEFAULT_TEMPLATES: AnalysisTemplate[] = [
   },
   {
     id: "gas-meter-photo2",
-    name: "2. 燃气表 - 照片2",
+    name: "燃气表 · 压力复核与多源泄漏研判",
     description: "分析要点：燃气数显表数值、压力表数值、甲烷浓度关联研判",
     type: "image",
     agentId: "agent-meter",
@@ -328,7 +328,7 @@ export const DEFAULT_TEMPLATES: AnalysisTemplate[] = [
   },
   {
     id: "motor1-photo1",
-    name: "3. 电机1 - 照片1",
+    name: "电机1 · 机械外观与运行状态视觉研判",
     description: "分析要点：电机运行情况是否正常",
     type: "image",
     agentId: "agent-motor",
@@ -347,7 +347,7 @@ export const DEFAULT_TEMPLATES: AnalysisTemplate[] = [
   },
   {
     id: "motor1-video",
-    name: "4. 电机1 - 视频",
+    name: "电机1 · 动态运转与声纹异响多模态诊断",
     description: "分析要点：电机运行情况是否正常、声纹是否正常",
     type: "image",
     agentId: "agent-motor-sound",
@@ -366,7 +366,7 @@ export const DEFAULT_TEMPLATES: AnalysisTemplate[] = [
   },
   {
     id: "motor1-photo2",
-    name: "5. 电机1 - 照片2",
+    name: "电机1 · 基座地面渗漏与油污排查",
     description: "分析要点：地面是否有油污和水渍泄漏",
     type: "image",
     agentId: "agent-leakage",
@@ -385,7 +385,7 @@ export const DEFAULT_TEMPLATES: AnalysisTemplate[] = [
   },
   {
     id: "motor2-photo1",
-    name: "6. 电机2 - 照片1",
+    name: "电机2 · 机械外观与运行状态视觉研判",
     description: "分析要点：电机运行情况是否正常",
     type: "image",
     agentId: "agent-motor",
@@ -404,7 +404,7 @@ export const DEFAULT_TEMPLATES: AnalysisTemplate[] = [
   },
   {
     id: "motor2-photo2",
-    name: "7. 电机2 - 照片2",
+    name: "电机2 · 基座地面渗漏与油污排查",
     description: "分析要点：地面是否有油污和水渍泄漏",
     type: "image",
     agentId: "agent-leakage",
@@ -423,7 +423,7 @@ export const DEFAULT_TEMPLATES: AnalysisTemplate[] = [
   },
   {
     id: "motor3-photo1",
-    name: "8. 电机3 - 照片1",
+    name: "电机3 · 机械外观与运行状态视觉研判",
     description: "分析要点：电机运行情况是否正常",
     type: "image",
     agentId: "agent-motor",
@@ -442,7 +442,7 @@ export const DEFAULT_TEMPLATES: AnalysisTemplate[] = [
   },
   {
     id: "motor3-photo2",
-    name: "9. 电机3 - 照片2",
+    name: "电机3 · 基座地面渗漏与油污排查",
     description: "分析要点：地面是否有油污和水渍泄漏",
     type: "image",
     agentId: "agent-leakage",
@@ -461,7 +461,7 @@ export const DEFAULT_TEMPLATES: AnalysisTemplate[] = [
   },
   {
     id: "cabinet-photo1",
-    name: "10. 配电柜 - 照片1",
+    name: "配电柜 · 柜门闭合与密闭安全检查",
     description: "分析要点：电控柜门是否正常关闭",
     type: "image",
     agentId: "agent-cabinet-door",
@@ -480,7 +480,7 @@ export const DEFAULT_TEMPLATES: AnalysisTemplate[] = [
   },
   {
     id: "cabinet-photo2",
-    name: "11. 配电柜 - 照片2",
+    name: "配电柜 · 电源指示灯与报警状态研判",
     description: "分析要点：电源亮绿灯与报警灯异常点亮排查",
     type: "image",
     agentId: "agent-cabinet-light",
@@ -518,7 +518,7 @@ export const DEFAULT_TEMPLATES: AnalysisTemplate[] = [
   },
   {
     id: "factory-ppe",
-    name: "个人防护装备 (PPE) 穿戴合规检测",
+    name: "个人防护装备 (PPE) 穿戴合规检查",
     description: "检测现场人员是否合规佩戴安全帽、防静电工作服、防尘口罩、护目镜 or 绝缘防护手套。",
     type: "image",
     agentId: "agent-ppe-auditor",
@@ -568,9 +568,21 @@ export function getStoredConfig() {
     }
   });
 
+  let templatesMigrated = false;
+  const LEGACY_TEMPLATE_NAME_PATTERN = /^\d+\.\s*(燃气表|电机\d|配电柜)\s*-\s*/;
+
   DEFAULT_TEMPLATES.forEach(defTmpl => {
-    if (!templates.some(t => t.id === defTmpl.id)) {
+    const existing = templates.find(t => t.id === defTmpl.id);
+    if (!existing) {
       templates.push(defTmpl);
+      templatesMigrated = true;
+    } else if (
+      existing.name !== defTmpl.name &&
+      (LEGACY_TEMPLATE_NAME_PATTERN.test(existing.name) ||
+        (defTmpl.id === "factory-ppe" && existing.name === "个人防护装备 (PPE) 穿戴合规检测"))
+    ) {
+      existing.name = defTmpl.name;
+      templatesMigrated = true;
     }
   });
 
@@ -596,7 +608,7 @@ export function getStoredConfig() {
   if (!samplesStr || samples.length !== (samplesStr ? JSON.parse(samplesStr).length : 0)) {
     localStorage.setItem("ultron_samples", JSON.stringify(samples));
   }
-  if (!templatesStr || templates.length !== (templatesStr ? JSON.parse(templatesStr).length : 0)) {
+  if (templatesMigrated || !templatesStr || templates.length !== (templatesStr ? JSON.parse(templatesStr).length : 0)) {
     localStorage.setItem("ultron_templates", JSON.stringify(templates));
   }
 
