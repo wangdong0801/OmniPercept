@@ -78,6 +78,27 @@ export const DEFAULT_AGENTS: AgentConfig[] = [
     model: "gemini-2.5-flash",
     systemInstruction: "你是一个高级工业声谱与环境噪音诊断专家。通过分析音频的声学特征，寻找高频尖锐摩擦、低频沉闷撞击、不规则震颤等轴承或齿轮故障迹象。",
     temperature: 0.2
+  },
+  {
+    id: "agent-scene-describer",
+    name: "视觉场景全景理解 Agent",
+    model: "gemini-2.5-flash",
+    systemInstruction: "你是一个专业的多模态视觉场景理解与环境描述专家。你需要以客观、准确、层次分明的方式描述图像中的整体环境、空间结构、关键物体分布、光照与天气条件，以及现场作业或运行状态，不凭空捏造画面中不存在的内容，对模糊或被遮挡区域明确标注。",
+    temperature: 0.2
+  },
+  {
+    id: "agent-person-analyzer",
+    name: "人物外观与行为语义分析 Agent",
+    model: "gemini-2.5-flash",
+    systemInstruction: "你是一个高精度的人物属性与动作行为视觉分析专家。你需要准确统计画面中的人物数量，对每个人物的着装（上衣、下装、反光服、鞋履颜色与款式）、帽饰佩戴（安全帽/鸭舌帽/无帽及颜色）、随身配饰（口罩/手套/背包）、肢体姿态、正在执行的动作以及手持物品进行细粒度结构化描述。若人物被遮挡或背对镜头导致部分属性不可见，需明确注明“不可见/无法确认”。",
+    temperature: 0.15
+  },
+  {
+    id: "agent-helmet-detector",
+    name: "安全帽目标检测与合规研判 Agent",
+    model: "gemini-2.5-flash",
+    systemInstruction: "你是一个专注于工业与施工现场安全帽目标识别的视觉检测专家。你需要高精度区分安全帽与其他普通帽子（如鸭舌帽、针织帽、草帽），准确识别画面中所有安全帽（包含佩戴在头上的和放置/手持的）的数量、颜色和位置，并逐一核查现场人员的佩戴状态（已规范佩戴、未佩戴、佩戴不规范/未系帽带），输出清晰的数量统计、合规率与违规人员定位。",
+    temperature: 0.1
   }
 ];
 
@@ -159,6 +180,48 @@ export const DEFAULT_SKILLS: SkillConfig[] = [
     type: "image",
     description: "交叉核对作业人员的安全帽与反光服，生成合规率统计表。",
     customRules: "1. 列出图像中检测到的所有人头数；\n2. 检查每一位人员是否穿戴安全帽、反光服；\n3. 给出整体 PPE 合规率。"
+  },
+  {
+    id: "skill-scene-environment",
+    name: "场景环境与光照语义解析算子",
+    type: "image",
+    description: "识别图像所处场所类型、室内外属性、空间层次、地面墙体材质及光照天气条件。",
+    customRules: "1. 判定场景类别（车间/机房/室外工地/道路/办公区/走廊等）与室内外属性；\n2. 分析光照条件（自然光/人工照明/昏暗/逆光/夜间补光）与能见度；\n3. 概括画面整体整洁度与作业氛围。"
+  },
+  {
+    id: "skill-scene-objects",
+    name: "画面主体与空间布局清点算子",
+    type: "image",
+    description: "按前/中/背景与左/中/右方位清点画面中的核心设备、设施、车辆、物料及标识标牌。",
+    customRules: "1. 划分前景、中景、背景并列出各区域核心主体；\n2. 标注主要物体、设备、人员的大致数量与相对位置；\n3. 提取画面中清晰可见的警示标识、标语或关键文字信息。"
+  },
+  {
+    id: "skill-person-attire",
+    name: "人物着装与帽饰细粒度属性算子",
+    type: "image",
+    description: "精准解析人物上衣、下装、鞋履、反光背心及各类帽饰的颜色、款式与佩戴特征。",
+    customRules: "1. 按从左到右为画面中每位人物编号；\n2. 分别提取上衣（款式/长短袖/颜色/是否套穿反光背心）、下装（款式/颜色）及鞋履特征；\n3. 识别头部是否戴帽及帽子类型（安全帽/鸭舌帽/头盔/无帽）与颜色，补充口罩、眼镜、手套等配饰信息。"
+  },
+  {
+    id: "skill-person-action",
+    name: "人体姿态与交互动作识别算子",
+    type: "image",
+    description: "识别人物站立、行走、弯腰、操作设备、搬运、攀爬等肢体动作及手持物品状态。",
+    customRules: "1. 判断人物身体朝向（正面/侧面/背面）与基础姿态（站立/蹲姿/弯腰/行走/坐姿）；\n2. 描述人物正在执行的具体行为动作及与周围设备/人员的交互关系；\n3. 识别人物双手是否持有工具、仪器、物料或手机等物品。"
+  },
+  {
+    id: "skill-helmet-detection",
+    name: "安全帽目标定界与颜色分类算子",
+    type: "image",
+    description: "精准定位画面中所有安全帽目标并区分颜色，排除普通帽饰干扰。",
+    customRules: "1. 检索画面中所有安全帽（含头部佩戴与手持/放置状态），排除鸭舌帽、针织帽等非安全帽；\n2. 统计安全帽总数并按颜色（红/黄/蓝/白/橙等）分类汇总；\n3. 标注每顶安全帽在画面中的大致方位及状态（佩戴中/手持/闲置放置）。"
+  },
+  {
+    id: "skill-helmet-compliance",
+    name: "安全帽规范佩戴与人员比对算子",
+    type: "image",
+    description: "交叉核对在场人员头部与安全帽位置，评估佩戴规范性并统计合规率。",
+    customRules: "1. 统计画面中可见人员总数及已佩戴安全帽人数；\n2. 检查佩戴是否端正（有无歪戴、反戴）及下颚带系紧状态（看不清时明确说明）；\n3. 输出未佩戴或不规范佩戴人员的具体方位、合规率及整改建议。"
   }
 ];
 
@@ -283,11 +346,113 @@ export const DEFAULT_SAMPLES: SampleLibrary[] = [
         description: "标准现场装配人员：规范扣紧下颚带的黄色安全帽、高可视度橙色反光服。"
       }
     ]
+  },
+  {
+    id: "lib-scene-reference",
+    name: "通用场景语义理解对照图谱库",
+    description: "包含工业车间、室外作业场、走廊通道等典型场景的环境布局与光照对照参考图谱。",
+    type: "image",
+    samples: [
+      {
+        id: "scene-sample-1",
+        name: "标准工业车间全景环境参考",
+        type: "image",
+        data: "https://images.unsplash.com/photo-1581091226825-a6a2a5aee158?auto=format&fit=crop&w=400&q=80",
+        description: "室内工业厂房场景：照明均匀，通道与设备区划分清晰，地面整洁无杂物遮挡。"
+      }
+    ]
+  },
+  {
+    id: "lib-person-behavior",
+    name: "人物着装与作业动作标准图谱库",
+    description: "包含现场作业人员典型着装款式、帽饰类型与常见站立/巡检/操作动作对比图谱。",
+    type: "image",
+    samples: [
+      {
+        id: "person-sample-1",
+        name: "现场人员着装与操作姿态参考",
+        type: "image",
+        data: "https://images.unsplash.com/photo-1504307651254-35680f356dfd?auto=format&fit=crop&w=400&q=80",
+        description: "作业人员身穿高可视度反光背心与深色长袖工装，头戴黄色安全帽，呈站立巡检姿态。"
+      }
+    ]
+  },
+  {
+    id: "lib-helmet-samples",
+    name: "安全帽多色系与规范佩戴样本库",
+    description: "包含红、黄、蓝、白等常见安全帽外观特征、规范佩戴姿态及未规范佩戴对照图谱。",
+    type: "image",
+    samples: [
+      {
+        id: "helmet-sample-1",
+        name: "安全帽标准佩戴特征对照",
+        type: "image",
+        data: "https://images.unsplash.com/photo-1504307651254-35680f356dfd?auto=format&fit=crop&w=400&q=80",
+        description: "帽壳完整无裂纹，帽檐朝前佩戴端正，下颚带贴合并扣紧，明显区别于普通布帽。"
+      }
+    ]
   }
 ];
 
-// Default Templates (严格包含现场 11 套分析模版)
+// Default Templates (包含通用视觉场景与现场分析模版)
 export const DEFAULT_TEMPLATES: AnalysisTemplate[] = [
+  {
+    id: "scene-description",
+    name: "场景全景 · 画面内容与环境细节描述",
+    description: "分析要点：场所类型、空间布局、核心物体与设备分布、光照天气及现场状态概述",
+    type: "image",
+    agentId: "agent-scene-describer",
+    skillIds: ["skill-scene-environment", "skill-scene-objects"],
+    sampleLibraryId: "lib-scene-reference",
+    sampleLoadRule: "all",
+    icon: "Camera",
+    placeholder: "第一步：请上传任意现场实拍或监控抓拍图像，进行全景场景与环境细节描述...",
+    defaultPrompt: "请对这张图片进行全面、客观、结构化的场景描述，包括：\n1. 环境与场所判断：判断拍摄场所类型（如工业车间、变电站、室外施工区、走廊通道、办公区等）、室内/室外属性以及光照或天气条件（明亮、昏暗、逆光、夜间补光等）；\n2. 空间布局与背景结构：按前景、中景、背景描述画面结构，包括地面材质、墙体围栏、通道划分及可见标识标牌；\n3. 核心主体与设施清单：列出画面中可见的主要设备、车辆、工具、物料、人员数量及大致相对方位（左/中/右、前/后）；\n4. 现场状态与细节总结：概括当前现场整体状态（作业中/空闲/施工中）、整洁度以及是否存在值得关注的异常或风险细节。",
+    connections: [
+      { from: "input", to: "skills" },
+      { from: "skills", to: "sample" },
+      { from: "sample", to: "agent" },
+      { from: "agent", to: "output" }
+    ]
+  },
+  {
+    id: "person-attribute-action",
+    name: "人物特征 · 着装穿戴与动作行为描述",
+    description: "分析要点：人物数量与位置、上衣/下装/鞋履穿搭、帽饰佩戴、肢体动作及手持物品",
+    type: "image",
+    agentId: "agent-person-analyzer",
+    skillIds: ["skill-person-attire", "skill-person-action"],
+    sampleLibraryId: "lib-person-behavior",
+    sampleLoadRule: "all",
+    icon: "UserCheck",
+    placeholder: "第一步：请上传包含人物的实拍或监控抓拍图像，进行着装、帽饰与动作行为分析...",
+    defaultPrompt: "请逐一识别并详细描述图片中出现的所有人物（按从左到右顺序编号），对每位人物输出以下细节：\n1. 位置与朝向：人物在画面中的大致方位、身体朝向（正面/侧面/背面）及基础姿态；\n2. 服装穿着：上衣款式与颜色（如长袖工装、反光背心、夹克、T恤等）、下装款式与颜色（长裤、工装裤、牛仔裤等）以及鞋履特征；\n3. 头部与帽饰：是否戴帽子、帽子的具体类型与颜色（如安全帽、鸭舌帽、头盔等），以及是否佩戴口罩、眼镜、手套等随身配饰；\n4. 动作与手持物：当前正在进行的动作行为（如站立、行走、弯腰检查、操作设备、搬运物料、看手机、攀爬、交谈等）及双手是否持有工具、仪器或其他物品。对被遮挡或看不清的属性请明确注明。",
+    connections: [
+      { from: "input", to: "skills" },
+      { from: "skills", to: "sample" },
+      { from: "sample", to: "agent" },
+      { from: "agent", to: "output" }
+    ]
+  },
+  {
+    id: "object-helmet-detection",
+    name: "物品识别 · 安全帽检测与佩戴合规研判",
+    description: "分析要点：安全帽目标数量、颜色分类、佩戴/放置状态、佩戴规范度及未戴人员定位",
+    type: "image",
+    agentId: "agent-helmet-detector",
+    skillIds: ["skill-helmet-detection", "skill-helmet-compliance"],
+    sampleLibraryId: "lib-helmet-samples",
+    sampleLoadRule: "all",
+    icon: "ShieldAlert",
+    placeholder: "第一步：请上传施工、车间或巡检现场图像，进行安全帽专项物品识别与佩戴核查...",
+    defaultPrompt: "请对图片中的“安全帽”进行专项物品识别与佩戴合规研判，并输出以下结构化信息：\n1. 检测数量统计：统计画面中检测到的安全帽总数量、可见人员总数量，以及安全帽颜色分布（红/黄/蓝/白/橙等）；\n2. 目标位置与状态：逐一说明每顶安全帽在画面中的位置，并区分“佩戴在头部”、“手持”或“放置在地面/设备/桌面上”，注意排除鸭舌帽等普通帽饰；\n3. 佩戴规范核查：核对每位人员是否佩戴安全帽、佩戴是否端正（有无歪戴/反戴）以及下颚带是否可见并系紧（若画质不足无法看清下颚带请如实说明）；\n4. 合规率与整改提示：给出安全帽佩戴合规率，明确标出未佩戴或不规范佩戴人员的位置并给出安全提示。",
+    connections: [
+      { from: "input", to: "skills" },
+      { from: "skills", to: "sample" },
+      { from: "sample", to: "agent" },
+      { from: "agent", to: "output" }
+    ]
+  },
   {
     id: "gas-meter-photo1",
     name: "燃气表 · 数显读数与管网气密性研判",
@@ -585,6 +750,24 @@ export function getStoredConfig() {
       templatesMigrated = true;
     }
   });
+
+  // 确保新增的 3 套通用视觉模版始终置顶展示（兼容已有 localStorage 缓存）
+  const PRIORITY_TEMPLATE_IDS = [
+    "scene-description",
+    "person-attribute-action",
+    "object-helmet-detection"
+  ];
+  const isAlreadyAtFront = PRIORITY_TEMPLATE_IDS.every(
+    (id, index) => templates[index]?.id === id
+  );
+  if (!isAlreadyAtFront) {
+    const prioritized = PRIORITY_TEMPLATE_IDS
+      .map(id => templates.find(t => t.id === id))
+      .filter((t): t is AnalysisTemplate => !!t);
+    const remaining = templates.filter(t => !PRIORITY_TEMPLATE_IDS.includes(t.id));
+    templates = [...prioritized, ...remaining];
+    templatesMigrated = true;
+  }
 
   // Migrate deprecated or high-demand models to stable alternatives
   let migrated = false;

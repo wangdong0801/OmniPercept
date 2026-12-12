@@ -356,7 +356,139 @@ const resourceColorMap = {
 
 // 模拟场景数据
 export const getScenarioForTemplate = (templateId: string, selectedTemplate?: AgentTemplate) => {
-  if (templateId === "factory-hazard") {
+  if (templateId === "scene-description") {
+    return {
+      id: "scene-description-scenario",
+      name: "场景全景 · 画面内容与环境细节描述",
+      nodes: [
+        {
+          id: "node-lib-scene-description",
+          nodeName: "标准样本库加载",
+          role: "执行图像特征库匹配",
+          resourceType: "imageLibrary" as const,
+          resourceName: "通用场景语义理解对照图谱库",
+          status: "completed" as const,
+          summary: "加载《通用场景语义理解对照图谱库》，建立室内外场所类别、光照条件与空间布局的基准对照规范。",
+        },
+        {
+          id: "node-skill-scene-description-0",
+          nodeName: "场景环境与主体布局解析",
+          role: "执行专业认知研判",
+          resourceType: "tool" as const,
+          resourceName: "场景环境与光照语义解析算子 / 画面主体与空间布局清点算子",
+          status: "completed" as const,
+          summary: "对当前画面执行前/中/背景分层扫描，识别场所类型、光照条件、地面与墙体结构，并清点主要物体、设备及人员方位。",
+        },
+        {
+          id: "node-agent-scene-description",
+          nodeName: "决策智能体",
+          role: "汇总分析并输出结论",
+          resourceType: "agent" as const,
+          resourceName: "视觉场景全景理解 Agent",
+          status: "completed" as const,
+          summary: "汇总空间环境与核心主体识别特征，生成客观、结构化的全景场景描述与现场状态评估结论。",
+        }
+      ],
+      result: {
+        headline: "场景全景：画面内容与环境细节描述完成",
+        summary: "视觉场景全景理解 Agent 已完成对当前画面环境类型、空间布局、主体清单与光照状态的全面解析。",
+        riskLevel: "低" as const,
+        matchedResources: ["通用场景语义理解对照图谱库", "场景环境与光照语义解析算子", "画面主体与空间布局清点算子", "视觉场景全景理解 Agent"],
+        recommendations: [
+          "保持监控视角与照明条件良好，确保重点区域画面清晰可辨；",
+          "如画面中存在遮挡或逆光区域，可适当调整摄像头角度或补光参数。"
+        ],
+      },
+    };
+  } else if (templateId === "person-attribute-action") {
+    return {
+      id: "person-attribute-action-scenario",
+      name: "人物特征 · 着装穿戴与动作行为描述",
+      nodes: [
+        {
+          id: "node-lib-person-attribute-action",
+          nodeName: "标准样本库加载",
+          role: "执行图像特征库匹配",
+          resourceType: "imageLibrary" as const,
+          resourceName: "人物着装与作业动作标准图谱库",
+          status: "completed" as const,
+          summary: "加载《人物着装与作业动作标准图谱库》，载入工装服饰、帽饰类别与典型作业肢体姿态参考特征。",
+        },
+        {
+          id: "node-skill-person-attribute-action-0",
+          nodeName: "人物着装帽饰与动作识别",
+          role: "执行专业认知研判",
+          resourceType: "tool" as const,
+          resourceName: "人物着装与帽饰细粒度属性算子 / 人体姿态与交互动作识别算子",
+          status: "completed" as const,
+          summary: "逐一检测并定位画面中所有人物，提取上衣、下装、鞋履、帽饰及随身配饰特征，并识别当前肢体姿态与手持物品动作。",
+        },
+        {
+          id: "node-agent-person-attribute-action",
+          nodeName: "决策智能体",
+          role: "汇总分析并输出结论",
+          resourceType: "agent" as const,
+          resourceName: "人物外观与行为语义分析 Agent",
+          status: "completed" as const,
+          summary: "整合人物外观属性与行为动作特征，按人物编号输出结构化着装、帽饰及动作行为研判结论。",
+        }
+      ],
+      result: {
+        headline: "人物特征：着装穿戴与动作行为分析完成",
+        summary: "人物外观与行为语义分析 Agent 已完成画面中人物数量统计、着装帽饰细粒度解析及动作状态识别。",
+        riskLevel: "低" as const,
+        matchedResources: ["人物着装与作业动作标准图谱库", "人物着装与帽饰细粒度属性算子", "人体姿态与交互动作识别算子", "人物外观与行为语义分析 Agent"],
+        recommendations: [
+          "如需更清晰识别帽饰与手持细节，建议使用高清近景画面进行分析；",
+          "对背对镜头或局部遮挡的人物，可结合多角度监控帧进行复核。"
+        ],
+      },
+    };
+  } else if (templateId === "object-helmet-detection") {
+    return {
+      id: "object-helmet-detection-scenario",
+      name: "物品识别 · 安全帽检测与佩戴合规研判",
+      nodes: [
+        {
+          id: "node-lib-object-helmet-detection",
+          nodeName: "标准样本库加载",
+          role: "执行图像特征库匹配",
+          resourceType: "imageLibrary" as const,
+          resourceName: "安全帽多色系与规范佩戴样本库",
+          status: "completed" as const,
+          summary: "加载《安全帽多色系与规范佩戴样本库》，确立红/黄/蓝/白/橙各色安全帽特征及与普通帽饰的区分标准。",
+        },
+        {
+          id: "node-skill-object-helmet-detection-0",
+          nodeName: "安全帽目标检测与佩戴核查",
+          role: "执行专业认知研判",
+          resourceType: "tool" as const,
+          resourceName: "安全帽目标定界与颜色分类算子 / 安全帽规范佩戴与人员比对算子",
+          status: "completed" as const,
+          summary: "扫描画面定位所有安全帽目标及在场人员头部区域，分类统计颜色与佩戴/手持/放置状态，核查佩戴端正度与下颚带状态。",
+        },
+        {
+          id: "node-agent-object-helmet-detection",
+          nodeName: "决策智能体",
+          role: "汇总分析并输出结论",
+          resourceType: "agent" as const,
+          resourceName: "安全帽目标检测与合规研判 Agent",
+          status: "completed" as const,
+          summary: "综合安全帽目标检测与人员比对结果，输出安全帽总数、颜色分布、佩戴合规率及未规范佩戴人员定位与风险评级。",
+        }
+      ],
+      result: {
+        headline: "物品识别：安全帽检测与佩戴合规研判完成",
+        summary: "安全帽目标检测与合规研判 Agent 已完成画面中安全帽数量、颜色、位置及人员佩戴合规性核查。",
+        riskLevel: "低" as const,
+        matchedResources: ["安全帽多色系与规范佩戴样本库", "安全帽目标定界与颜色分类算子", "安全帽规范佩戴与人员比对算子", "安全帽目标检测与合规研判 Agent"],
+        recommendations: [
+          "进入施工或工业作业区域人员须全程规范佩戴安全帽并扣紧下颚带；",
+          "严禁以普通鸭舌帽、布帽替代安全帽，发现未戴或歪戴应立即提醒整改。"
+        ],
+      },
+    };
+  } else if (templateId === "factory-hazard") {
     return {
       id: "factory-hazard-scenario",
       name: "通道遮挡与环境隐患排查",
@@ -686,7 +818,31 @@ export const getScenarioForTemplate = (templateId: string, selectedTemplate?: Ag
 };
 
 export const getThinkingLogsForTemplate = (templateId: string, templateName?: string) => {
-  if (templateId === "factory-hazard" || (templateName && templateName.includes("通道"))) {
+  if (templateId === "scene-description") {
+    return [
+      "正在读取当前图像并分析整体构图、光照条件与室内外环境属性...",
+      "调取《通用场景语义理解对照图谱库》：建立场所类别、空间层次与环境基准参照...",
+      "执行《场景环境与光照语义解析算子》与《画面主体与空间布局清点算子》：分层提取前景、中景、背景主体与标识...",
+      "调用《视觉场景全景理解 Agent》进行多维语义汇总，核验物体方位与现场整体状态...",
+      "最终生成：输出客观、结构化的全景场景描述与细节总结报告..."
+    ];
+  } else if (templateId === "person-attribute-action") {
+    return [
+      "正在扫描画面中的人体目标，按从左到右顺序定位每位人物的位置与朝向...",
+      "调取《人物着装与作业动作标准图谱库》：加载服饰款式、帽饰分类与典型肢体动作参考特征...",
+      "执行《人物着装与帽饰细粒度属性算子》：逐一解析上衣、下装、鞋履、帽子类型颜色及随身配饰...",
+      "执行《人体姿态与交互动作识别算子》并调用《人物外观与行为语义分析 Agent》：研判当前动作与手持物品...",
+      "最终生成：按人物编号输出完整的着装穿戴、帽饰及动作行为描述..."
+    ];
+  } else if (templateId === "object-helmet-detection") {
+    return [
+      "正在对画面执行高灵敏度目标扫描，定位所有安全帽目标及在场人员头部区域...",
+      "调取《安全帽多色系与规范佩戴样本库》：区分工业安全帽与普通鸭舌帽/布帽外观特征...",
+      "执行《安全帽目标定界与颜色分类算子》：统计安全帽总数、颜色分布及佩戴/手持/放置状态...",
+      "执行《安全帽规范佩戴与人员比对算子》并调用《安全帽目标检测与合规研判 Agent》：核查佩戴端正度与合规率...",
+      "最终研判：输出安全帽识别统计、未规范佩戴人员方位及现场安全整改提示..."
+    ];
+  } else if (templateId === "factory-hazard" || (templateName && templateName.includes("通道"))) {
     return [
       "正在读取并分析现场通道图像，对准黄线内绿色通道区域进行自适应裁剪...",
       "执行《多维危险源定界与定位》技能：智能扫描通道区域，检测是否存在障碍物、遮挡或地面异常...",
@@ -1474,7 +1630,7 @@ export const AgentAnalysisPanel = React.forwardRef<AgentAnalysisPanelHandle, Age
       }
 
       // 2. 初始化状态
-      const scenario = getScenarioForTemplate(selectedTemplate.id);
+      const scenario = getScenarioForTemplate(selectedTemplate.id, selectedTemplate);
       const initialTrace: AgentAnalysisTrace = {
         id: "api-" + Date.now(),
         mode: targetMode,
@@ -1795,7 +1951,7 @@ export const AgentAnalysisPanel = React.forwardRef<AgentAnalysisPanelHandle, Age
         throw new Error("请先提供分析素材（如图片或音频）");
       }
 
-      const scenario = getScenarioForTemplate(selectedTemplate.id);
+      const scenario = getScenarioForTemplate(selectedTemplate.id, selectedTemplate);
       const initialTrace: AgentAnalysisTrace = {
         id: "gemini-" + Date.now(),
         mode: targetMode,
@@ -2076,7 +2232,7 @@ export const AgentAnalysisPanel = React.forwardRef<AgentAnalysisPanelHandle, Age
         throw new Error("请先提供分析素材（如图片、视频或音频）");
       }
 
-      const scenario = getScenarioForTemplate(selectedTemplate.id);
+      const scenario = getScenarioForTemplate(selectedTemplate.id, selectedTemplate);
       const initialTrace: AgentAnalysisTrace = {
         id: "qwen-" + Date.now(),
         mode: targetMode,
@@ -2632,7 +2788,7 @@ export const AgentAnalysisPanel = React.forwardRef<AgentAnalysisPanelHandle, Age
       return;
     }
 
-    const scenario = getScenarioForTemplate(selectedTemplate.id);
+    const scenario = getScenarioForTemplate(selectedTemplate.id, selectedTemplate);
 
     // 1. 初始化状态：启动分析、直接开启深度思考、此时还没有节点开始运行
     updateInternalState({
