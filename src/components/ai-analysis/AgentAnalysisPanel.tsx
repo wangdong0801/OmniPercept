@@ -28,6 +28,8 @@ import {
   RotateCcw,
   ChevronDown,
   Brain,
+  Upload,
+  Database,
   Network,
 } from "lucide-react";
 import {
@@ -71,6 +73,9 @@ interface AgentAnalysisPanelProps {
   onRestoreHistory?: (item: AnalysisHistoryItem) => void;
   onReset?: () => void;
   aiMode?: "mock" | "local" | "gemini" | "qwen";
+  hideHistoryButton?: boolean;
+  historyOpenTrigger?: number;
+  onAddLocalImage?: (imageDataUrl: string, fileName: string) => void;
 }
 
 export interface AgentAnalysisPanelHandle {
@@ -1042,6 +1047,9 @@ export const AgentAnalysisPanel = React.forwardRef<AgentAnalysisPanelHandle, Age
     onRestoreHistory,
     onReset,
     aiMode = "mock",
+    hideHistoryButton = false,
+    historyOpenTrigger = 0,
+    onAddLocalImage,
   },
   ref
 ) => {
@@ -1106,6 +1114,36 @@ export const AgentAnalysisPanel = React.forwardRef<AgentAnalysisPanelHandle, Age
   const [isRestoring, setIsRestoring] = useState(false);
   const [restoredTraceId, setRestoredTraceId] = useState<string | null>(null);
   const conclusionRef = useRef<HTMLDivElement>(null);
+  const cameraPhotoInputRef = useRef<HTMLInputElement>(null);
+  const uploadPhotoInputRef = useRef<HTMLInputElement>(null);
+  const photoMenuRef = useRef<HTMLDivElement>(null);
+  const [showPhotoMenu, setShowPhotoMenu] = useState(false);
+  const [expandedNodeIds, setExpandedNodeIds] = useState<Record<string, boolean>>({});
+
+  useEffect(() => {
+    if (!showPhotoMenu) return;
+    const handleOutside = (e: MouseEvent) => {
+      if (photoMenuRef.current && !photoMenuRef.current.contains(e.target as Node)) {
+        setShowPhotoMenu(false);
+      }
+    };
+    document.addEventListener("mousedown", handleOutside);
+    return () => document.removeEventListener("mousedown", handleOutside);
+  }, [showPhotoMenu]);
+
+  const handleLocalImageFiles = (files: FileList | null) => {
+    if (!files || files.length === 0 || !onAddLocalImage) return;
+    Array.from(files).forEach((file) => {
+      if (!file.type.startsWith("image/")) return;
+      const reader = new FileReader();
+      reader.onload = () => {
+        if (typeof reader.result === "string" && reader.result.length > 0) {
+          onAddLocalImage(reader.result, file.name || `photo_${Date.now()}.jpg`);
+        }
+      };
+      reader.readAsDataURL(file);
+    });
+  };
 
   // 当重新启动分析时，重置 restoredTraceId
   const isAnalyzing = externalIsAnalyzing || internalIsAnalyzing;
@@ -1144,6 +1182,13 @@ export const AgentAnalysisPanel = React.forwardRef<AgentAnalysisPanelHandle, Age
       setShowHistoryDropdown(false);
     }
   }, [activeRecordingTask, internalIsAnalyzing, externalIsAnalyzing]);
+
+  // 响应外部顶栏历史按钮触发
+  useEffect(() => {
+    if (historyOpenTrigger > 0 && !activeRecordingTask && !internalIsAnalyzing && !externalIsAnalyzing) {
+      setShowHistoryDropdown(prev => !prev);
+    }
+  }, [historyOpenTrigger]);
 
   // 点击外部关闭下拉菜单
   useEffect(() => {
@@ -1327,6 +1372,11 @@ export const AgentAnalysisPanel = React.forwardRef<AgentAnalysisPanelHandle, Age
   }, [audios, isCapturing, isRestoring]);
 
   const trace = externalTrace || internalTrace;
+
+  // 每次开启新一轮分析或切换 trace 时重置节点手动展开状态
+  useEffect(() => {
+    setExpandedNodeIds({});
+  }, [trace?.id]);
   const result = externalResult || internalResult;
   const isHistoryRestored = !!(trace?.id && restoredTraceId && trace.id === restoredTraceId);
   const actualShouldTypeResult = shouldTypeResult && !isHistoryRestored;
@@ -2494,18 +2544,34 @@ export const AgentAnalysisPanel = React.forwardRef<AgentAnalysisPanelHandle, Age
 
       // 关键适配：
       // 1. 全模态模型（如 qwen3.5-omni-plus, qwen-omni-turbo）设置 modalities: ["text"] 以便返回文本研判；
-      // 2. 只有明确为思考链模型时才传 extra_body.enable_thinking，避免 qwen3.7-plus / qwen-vl 等视觉多模态模型被百炼接口判定为非法参数报 400
+      // 2. 云端千问推理模型默认限制 thinking_budget = 256（约 3~5 秒内完成思考，兼顾速度与准确率），若接口不支持该参数则自动降级重试
+      let hasThinkingBudget = false;
       if (isOmniModel) {
         requestBody.modalities = ["text"];
-      } else if (!isOllama && supportsThinking) {
-        requestBody.extra_body = { enable_thinking: true };
+      } else if (!isOllama) {
+        requestBody.enable_thinking = true;
+        requestBody.thinking_budget = 256;
+        hasThinkingBudget = true;
       }
 
-      const response = await fetch(baseUrl, {
+      let response = await fetch(baseUrl, {
         method: "POST",
         headers: requestHeaders,
         body: JSON.stringify(requestBody),
       });
+
+      // 若个别模型或网关不支持 thinking_budget / enable_thinking 参数报 400，自动降级移除后重试一次
+      if (!response.ok && response.status === 400 && hasThinkingBudget) {
+        console.warn("[callQwenAiApi] thinking_budget/enable_thinking returned 400, retrying without thinking params...");
+        const fallbackBody = { ...requestBody };
+        delete fallbackBody.enable_thinking;
+        delete fallbackBody.thinking_budget;
+        response = await fetch(baseUrl, {
+          method: "POST",
+          headers: requestHeaders,
+          body: JSON.stringify(fallbackBody),
+        });
+      }
 
       if (!response.ok) {
         const errorData = await response.json().catch(() => ({}));
@@ -2912,52 +2978,58 @@ export const AgentAnalysisPanel = React.forwardRef<AgentAnalysisPanelHandle, Age
       className={`relative flex h-full flex-col overflow-hidden rounded-2xl border border-slate-800 bg-[#111827] shadow-lg agent-panel-${activeTab}`}
     >
       {/* 头部总览区域 */}
-      <div className="relative border-b border-slate-800/60 p-4">
-        {/* 历史记录按钮 */}
-        <div className="absolute right-4 top-4" ref={historyRef}>
-          <button
-            type="button"
-            disabled={!!activeRecordingTask || internalIsAnalyzing || externalIsAnalyzing}
-            onClick={() => setShowHistoryDropdown(!showHistoryDropdown)}
-            className={`flex h-8 w-8 items-center justify-center rounded-lg border transition-all ${!!activeRecordingTask || internalIsAnalyzing || externalIsAnalyzing
-              ? "cursor-not-allowed border-slate-800 bg-slate-900/50 text-slate-600 opacity-50"
-              : `cursor-pointer active:scale-90 ${showHistoryDropdown
-                ? "border-blue-500/50 bg-blue-500/10 text-blue-400 shadow-[0_0_10px_rgba(59,130,246,0.2)]"
-                : "border-slate-700 bg-slate-800/50 text-slate-400 hover:border-slate-600 hover:bg-slate-700 hover:text-slate-200"
-              }`
-              }`}
-            title={!!activeRecordingTask || internalIsAnalyzing || externalIsAnalyzing ? "分析进行中，无法查看历史" : "查看分析历史记录"}
-          >
-            <History className="h-4 w-4" />
-          </button>
-        </div>
-
-        <div className="flex items-center justify-between gap-3">
-          <div className="flex-1">
-            <div className="flex items-center gap-2 text-[10px] font-bold uppercase tracking-wider text-blue-300">
-              <Bot className="h-3.5 w-3.5" />
-              AI 智能分析中枢
+      <div className="relative border-b border-slate-800/60 px-3 py-2.5 shrink-0">
+        {/* 隐藏的本地拍照 / 相册上传输入 */}
+        {onAddLocalImage && (
+          <>
+            <input
+              ref={cameraPhotoInputRef}
+              type="file"
+              accept="image/*"
+              capture="environment"
+              onChange={(e) => {
+                handleLocalImageFiles(e.target.files);
+                e.target.value = "";
+              }}
+              className="hidden"
+            />
+            <input
+              ref={uploadPhotoInputRef}
+              type="file"
+              accept="image/*"
+              multiple
+              onChange={(e) => {
+                handleLocalImageFiles(e.target.files);
+                e.target.value = "";
+              }}
+              className="hidden"
+            />
+          </>
+        )}
+        <div className="flex items-center justify-between gap-2 min-h-[32px]">
+          <div className="flex items-center gap-2 min-w-0 flex-1">
+            <div className="h-7 w-7 rounded-lg bg-blue-500/10 border border-blue-500/25 flex items-center justify-center shrink-0">
+              <Bot className="h-3.5 w-3.5 text-blue-400" />
             </div>
-            <h3 className="mt-2 text-base font-bold text-slate-100">{selectedTemplate.name}</h3>
+            <h3
+              title={selectedTemplate.name}
+              className="text-xs font-bold text-slate-100 truncate"
+            >
+              {selectedTemplate.name}
+            </h3>
           </div>
-          <div className="flex flex-col items-end gap-2 pt-10">
+
+          <div className="flex items-center gap-1.5 shrink-0">
             {/* 自动分析倒计时展示 */}
             {activeRecordingTask && countdown !== null && (
-              <div className={`flex items-center gap-2 rounded-xl border px-3 py-1.5 backdrop-blur-md ${countdown === -1
-                ? "border-amber-900/30 bg-amber-950/20 text-amber-400"
-                : "border-blue-900/30 bg-blue-950/20 text-blue-400"
+              <div className={`flex items-center gap-1.5 h-8 rounded-lg border px-2.5 backdrop-blur-md ${countdown === -1
+                ? "border-amber-900/40 bg-amber-950/30 text-amber-400"
+                : "border-blue-900/40 bg-blue-950/30 text-blue-400"
                 }`}>
-                <div className="flex flex-col items-end">
-                  <span className={`text-[9px] font-bold uppercase tracking-[0.1em] ${countdown === -1 ? "text-amber-400/70" : "text-blue-400/70"}`}>
-                    {countdown === -1 ? "Task Status" : "Next Trigger In"}
-                  </span>
-                  <div className="flex items-center gap-1.5">
-                    <Zap className={`h-3 w-3 ${countdown === -1 ? "fill-amber-500 text-amber-500 animate-pulse" : "fill-blue-500 text-blue-500 animate-pulse"}`} />
-                    <span className="font-mono text-sm font-black tabular-nums">
-                      {countdown === -1 ? "不在生效时段" : formatCountdown(countdown)}
-                    </span>
-                  </div>
-                </div>
+                <Zap className={`h-3 w-3 shrink-0 ${countdown === -1 ? "fill-amber-500 text-amber-500 animate-pulse" : "fill-blue-500 text-blue-500 animate-pulse"}`} />
+                <span className="font-mono text-xs font-bold tabular-nums whitespace-nowrap">
+                  {countdown === -1 ? "非生效时段" : formatCountdown(countdown)}
+                </span>
               </div>
             )}
 
@@ -2974,17 +3046,17 @@ export const AgentAnalysisPanel = React.forwardRef<AgentAnalysisPanelHandle, Age
                         startSimulation(true);
                       }
                     }}
-                    className={`flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-[11px] font-bold text-white transition-all active:scale-95 shrink-0 ${canRun
-                      ? "bg-blue-600 hover:bg-blue-500 shadow-lg shadow-blue-500/20"
-                      : "bg-slate-700/50 text-white/30 cursor-not-allowed border border-slate-700"
+                    className={`h-6 flex items-center gap-1 rounded-md border px-2 text-[10px] font-semibold tracking-wide text-white transition-all active:scale-95 shrink-0 cursor-pointer ${canRun
+                      ? "bg-blue-600 hover:bg-blue-500 border-blue-500/50 shadow-sm shadow-blue-500/20"
+                      : "bg-slate-700/50 text-white/30 cursor-not-allowed border-slate-700"
                       }`}
                   >
-                    <Zap className={`h-4 w-4 ${canRun ? "fill-current" : ""}`} />
-                    {hasError ? "重新启动分析" : "启动分析"}
+                    <Zap className={`h-2.5 w-2.5 shrink-0 ${canRun ? "fill-current" : ""}`} />
+                    {hasError ? "重新分析" : "启动分析"}
                   </button>
                 )}
                 {!isAnalyzing && (result || dynamicResultText) && !hasError && !activeRecordingTask && (
-                  <div className="flex gap-2">
+                  <div className="grid grid-cols-2 gap-1.5 shrink-0">
                     <button
                       type="button"
                       disabled={!canRun}
@@ -2995,13 +3067,13 @@ export const AgentAnalysisPanel = React.forwardRef<AgentAnalysisPanelHandle, Age
                           startSimulation(true);
                         }
                       }}
-                      className={`flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-[11px] font-bold text-white transition-all active:scale-95 shrink-0 ${canRun
-                        ? "bg-blue-600 hover:bg-blue-500 shadow-lg shadow-blue-500/20 cursor-pointer"
-                        : "bg-slate-700/50 text-white/30 cursor-not-allowed border border-slate-700"
+                      className={`h-6 w-full whitespace-nowrap flex items-center justify-center gap-1 rounded-md border px-2 text-[10px] font-semibold tracking-wide text-white transition-all active:scale-95 ${canRun
+                        ? "bg-blue-600 hover:bg-blue-500 border-blue-500/50 shadow-sm shadow-blue-500/20 cursor-pointer"
+                        : "bg-slate-700/50 text-white/30 cursor-not-allowed border-slate-700"
                         }`}
                       title="直接再次触发分析"
                     >
-                      <Zap className={`h-4 w-4 ${canRun ? "fill-current" : ""}`} />
+                      <Zap className={`h-2.5 w-2.5 shrink-0 ${canRun ? "fill-current" : ""}`} />
                       重新分析
                     </button>
                     <button
@@ -3015,15 +3087,36 @@ export const AgentAnalysisPanel = React.forwardRef<AgentAnalysisPanelHandle, Age
                           onStopRecordingTask();
                         }
                       }}
-                      className="px-3 py-1.5 bg-slate-800 hover:bg-red-950/50 text-slate-300 hover:text-red-400 border border-slate-700 hover:border-red-900/60 rounded-lg text-[11px] font-bold transition-all flex items-center justify-center gap-1.5 cursor-pointer shadow-md shrink-0"
+                      className="h-6 w-full whitespace-nowrap px-2 bg-slate-700/85 hover:bg-rose-600 text-slate-100 hover:text-white border border-slate-500/60 hover:border-rose-400/70 rounded-md text-[10px] font-semibold tracking-wide transition-all flex items-center justify-center gap-1 cursor-pointer active:scale-95 shadow-sm"
                       title="清空并重置所有操作区域"
                     >
-                      <RotateCcw className="h-4 w-4" />
-                      重置区域
+                      <RotateCcw className="h-2.5 w-2.5 shrink-0" />
+                      重置
                     </button>
                   </div>
                 )}
               </>
+            )}
+
+            {/* 历史记录按钮（Pad 模式下已移至顶部系统导航栏） */}
+            {!hideHistoryButton && (
+              <div ref={historyRef} className="shrink-0">
+                <button
+                  type="button"
+                  disabled={!!activeRecordingTask || internalIsAnalyzing || externalIsAnalyzing}
+                  onClick={() => setShowHistoryDropdown(!showHistoryDropdown)}
+                  className={`flex h-8 w-8 items-center justify-center rounded-lg border transition-all ${!!activeRecordingTask || internalIsAnalyzing || externalIsAnalyzing
+                    ? "cursor-not-allowed border-slate-800 bg-slate-900/50 text-slate-600 opacity-50"
+                    : `cursor-pointer active:scale-95 ${showHistoryDropdown
+                      ? "border-blue-500/50 bg-blue-500/10 text-blue-400 shadow-[0_0_10px_rgba(59,130,246,0.2)]"
+                      : "border-slate-800/80 bg-slate-950/70 text-slate-300 hover:bg-slate-800 hover:text-white"
+                    }`
+                    }`}
+                  title={!!activeRecordingTask || internalIsAnalyzing || externalIsAnalyzing ? "分析进行中，无法查看历史" : "查看分析历史记录"}
+                >
+                  <History className="h-3.5 w-3.5" />
+                </button>
+              </div>
             )}
           </div>
         </div>
@@ -3093,7 +3186,10 @@ export const AgentAnalysisPanel = React.forwardRef<AgentAnalysisPanelHandle, Age
 
         {/* 展示素材缩略图 - 仅在实时分析模式下显示 */}
         {activeTab === "realtime" && (
-          <div ref={assetsContainerRef} className={`flex flex-wrap gap-3 ${hasManualAssets ? 'mb-4' : ''}`}>
+          <div
+            ref={assetsContainerRef}
+            className={`flex flex-wrap items-start gap-2.5 ${hasManualAssets || (onAddLocalImage && !isAnalyzing && !activeRecordingTask) ? "mb-3" : ""}`}
+          >
             {/* 图片缩略图 - 仅在动画完成后显示 */}
             {captures.map((cap) => (
               completedAnimationIds.has(cap.id) && (
@@ -3112,13 +3208,15 @@ export const AgentAnalysisPanel = React.forwardRef<AgentAnalysisPanelHandle, Age
                       <Maximize2 className="h-4 w-4 text-white" />
                     </div>
 
-                    {/* 删除按钮 */}
+                    {/* 删除按钮（常驻可见，适配 Pad 触控点击） */}
                     <button
+                      type="button"
                       onClick={(e) => {
                         e.stopPropagation();
                         onRemoveCapture?.(cap.id);
                       }}
-                      className="absolute right-1 top-1 z-10 rounded bg-slate-900/60 p-1 text-slate-400 opacity-0 backdrop-blur-sm transition-all hover:bg-red-600 hover:text-white group-hover:opacity-100"
+                      className="absolute right-1 top-1 z-10 rounded-md bg-slate-950/80 border border-slate-700/80 p-1 text-slate-200 backdrop-blur-sm shadow-md transition-all hover:bg-red-600 hover:border-red-500 hover:text-white active:scale-90 cursor-pointer"
+                      title="删除图片"
                     >
                       <Trash2 className="h-3 w-3" />
                     </button>
@@ -3156,13 +3254,15 @@ export const AgentAnalysisPanel = React.forwardRef<AgentAnalysisPanelHandle, Age
                       </div>
                     )}
 
-                    {/* 删除按钮 */}
+                    {/* 删除按钮（常驻可见，适配 Pad 触控点击） */}
                     <button
+                      type="button"
                       onClick={(e) => {
                         e.stopPropagation();
                         onRemoveVideo?.(vid.id);
                       }}
-                      className="absolute right-1 top-1 z-10 rounded bg-slate-900/60 p-1 text-slate-400 opacity-0 backdrop-blur-sm transition-all hover:bg-red-600 hover:text-white group-hover:opacity-100"
+                      className="absolute right-1 top-1 z-10 rounded-md bg-slate-950/80 border border-slate-700/80 p-1 text-slate-200 backdrop-blur-sm shadow-md transition-all hover:bg-red-600 hover:border-red-500 hover:text-white active:scale-90 cursor-pointer"
+                      title="删除视频"
                     >
                       <Trash2 className="h-3 w-3" />
                     </button>
@@ -3200,13 +3300,15 @@ export const AgentAnalysisPanel = React.forwardRef<AgentAnalysisPanelHandle, Age
                       </div>
                     </div>
 
-                    {/* 删除按钮 */}
+                    {/* 删除按钮（常驻可见，适配 Pad 触控点击） */}
                     <button
+                      type="button"
                       onClick={(e) => {
                         e.stopPropagation();
                         onRemoveAudio?.(aud.id);
                       }}
-                      className="absolute right-1 top-1 z-10 rounded bg-slate-900/60 p-1 text-slate-400 opacity-0 backdrop-blur-sm transition-all hover:bg-red-600 hover:text-white group-hover:opacity-100"
+                      className="absolute right-1 top-1 z-10 rounded-md bg-slate-950/80 border border-slate-700/80 p-1 text-slate-200 backdrop-blur-sm shadow-md transition-all hover:bg-red-600 hover:border-red-500 hover:text-white active:scale-90 cursor-pointer"
+                      title="删除音频"
                     >
                       <Trash2 className="h-3 w-3" />
                     </button>
@@ -3230,6 +3332,65 @@ export const AgentAnalysisPanel = React.forwardRef<AgentAnalysisPanelHandle, Age
               className={`opacity-0 pointer-events-none ${flyingAsset ? "h-20 w-32" : "h-0 w-0 overflow-hidden"}`}
               aria-hidden="true"
             />
+
+            {/* 末尾虚线「拍照/传图」快捷卡片：无素材时撑满整行作为精致横条，有素材时收紧为与缩略图等高的小卡片 */}
+            {onAddLocalImage && !isAnalyzing && !activeRecordingTask && (
+              <div ref={photoMenuRef} className={`relative ${hasManualAssets ? "inline-block" : "w-full"}`}>
+                <button
+                  type="button"
+                  onClick={() => setShowPhotoMenu((prev) => !prev)}
+                  className={`rounded-xl border border-dashed flex items-center justify-center transition-all cursor-pointer active:scale-[0.98] ${hasManualAssets
+                    ? "h-20 w-24 flex-col gap-1.5"
+                    : "h-11 w-full flex-row gap-2"
+                    } ${showPhotoMenu
+                      ? "border-blue-400 bg-blue-950/30 text-blue-300"
+                      : "border-slate-700/80 bg-slate-950/45 text-slate-400 hover:border-blue-500/60 hover:bg-blue-950/15 hover:text-blue-300"
+                    }`}
+                  title="点击选择直接拍照或上传照片"
+                >
+                  <Camera className="h-4 w-4 text-blue-400 shrink-0" />
+                  <span className={hasManualAssets ? "text-[10px] font-bold leading-none" : "text-xs font-semibold tracking-wide"}>
+                    {hasManualAssets ? "拍照/传图" : "拍照或上传照片"}
+                  </span>
+                </button>
+
+                <AnimatePresence>
+                  {showPhotoMenu && (
+                    <motion.div
+                      initial={{ opacity: 0, y: -4, scale: 0.96 }}
+                      animate={{ opacity: 1, y: 0, scale: 1 }}
+                      exit={{ opacity: 0, y: -4, scale: 0.96 }}
+                      transition={{ duration: 0.12 }}
+                      className={`absolute top-full mt-1.5 w-36 rounded-xl border border-slate-700/80 bg-[#192233] p-1 shadow-2xl backdrop-blur-md z-50 ${hasManualAssets ? "left-0" : "left-1/2 -translate-x-1/2"
+                        }`}
+                    >
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setShowPhotoMenu(false);
+                          cameraPhotoInputRef.current?.click();
+                        }}
+                        className="w-full flex items-center gap-2 rounded-lg px-2.5 py-2 text-xs font-semibold text-slate-200 hover:bg-blue-600/20 hover:text-blue-300 transition-colors cursor-pointer"
+                      >
+                        <Camera className="h-3.5 w-3.5 text-blue-400 shrink-0" />
+                        <span>直接拍照</span>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setShowPhotoMenu(false);
+                          uploadPhotoInputRef.current?.click();
+                        }}
+                        className="w-full flex items-center gap-2 rounded-lg px-2.5 py-2 text-xs font-semibold text-slate-200 hover:bg-slate-800 hover:text-white transition-colors cursor-pointer"
+                      >
+                        <Upload className="h-3.5 w-3.5 text-emerald-400 shrink-0" />
+                        <span>上传照片</span>
+                      </button>
+                    </motion.div>
+                  )}
+                </AnimatePresence>
+              </div>
+            )}
           </div>
         )}
 
@@ -3420,28 +3581,64 @@ export const AgentAnalysisPanel = React.forwardRef<AgentAnalysisPanelHandle, Age
         )}
 
         {!trace && !isAnalyzing && !isCapturing && !hasError && (
-          <div className="flex flex-1 min-h-[150px] flex-col items-center justify-center rounded-2xl border border-dashed border-slate-800 bg-slate-950/40 p-8 text-center">
-            <div className="mb-3 flex h-14 w-14 items-center justify-center rounded-2xl bg-blue-950/50 text-blue-400">
-              <PlaySquare className="h-7 w-7" />
+          <div className="relative flex flex-1 min-h-[200px] flex-col items-center justify-center overflow-hidden rounded-2xl border border-slate-800/80 bg-gradient-to-b from-[#0d1526] via-[#0a101f] to-[#080d1a] p-5 text-center">
+            {/* Subtle Tech Grid & Radial Ambient Glow */}
+            <div
+              className="pointer-events-none absolute inset-0 opacity-[0.06]"
+              style={{
+                backgroundImage:
+                  "linear-gradient(to right, #60a5fa 1px, transparent 1px), linear-gradient(to bottom, #60a5fa 1px, transparent 1px)",
+                backgroundSize: "24px 24px",
+              }}
+            />
+            <div
+              className={`pointer-events-none absolute top-1/3 left-1/2 -translate-x-1/2 -translate-y-1/2 h-48 w-48 rounded-full blur-3xl transition-colors duration-500 ${canRun ? "bg-blue-500/20" : "bg-sky-500/10"
+                }`}
+            />
+
+            {/* AI Core Orbital Icon */}
+            <div className="relative mb-3.5 flex items-center justify-center">
+              <div
+                className={`absolute -inset-2.5 rounded-full border border-dashed transition-colors ${canRun
+                  ? "border-blue-400/40 animate-[spin_12s_linear_infinite]"
+                  : "border-slate-700/60 animate-[spin_24s_linear_infinite]"
+                  }`}
+              />
+              <div
+                className={`relative flex h-12 w-12 items-center justify-center rounded-2xl border shadow-lg backdrop-blur-md transition-all ${canRun
+                  ? "border-blue-400/60 bg-blue-600/20 text-blue-300 shadow-blue-900/40"
+                  : "border-slate-700/80 bg-slate-900/90 text-sky-400"
+                  }`}
+              >
+                <Brain className="h-6 w-6" />
+              </div>
             </div>
-            <div className="text-sm font-semibold text-slate-100">等待启动 AI 分析</div>
-            <p className="mx-auto mt-2 max-w-sm text-xs leading-relaxed text-slate-400">
-              {canRun
-                ? "当前输入条件已满足，点击右上方按钮开始执行多节点思维链分析。"
-                : "请先准备离线素材，或完成实时监控连接后再启动分析。"}
-            </p>
+
+            {/* Engine Status Header */}
+            <div className="relative z-10 flex items-center gap-2 mb-1.5">
+              <span
+                className={`h-1.5 w-1.5 rounded-full ${canRun ? "bg-emerald-400 animate-pulse" : "bg-sky-400/80 animate-pulse"
+                  }`}
+              />
+              <span className="font-mono text-[10px] font-bold uppercase tracking-[0.2em] text-slate-400">
+                {canRun ? "PIPELINE ARMED · READY" : "AI ENGINE STANDBY"}
+              </span>
+            </div>
+            <div className="relative z-10 text-sm font-bold tracking-wider text-slate-100">
+              {canRun ? "多模态研判引擎已就绪" : "智能研判引擎待命中"}
+            </div>
           </div>
         )}
 
         {trace && (
-          <div className={`space-y-4 pb-4 agent-analysis-results-${activeTab}`}>
+          <div className={`space-y-2 pb-4 agent-analysis-results-${activeTab}`}>
             {/* 深度思考过程 */}
             {(isThinking || thinkingStep > 0 || dynamicThinkingLogs.length > 0) && (
-              <div className="rounded-xl border border-slate-800 bg-slate-950/60 overflow-hidden shadow-md">
+              <div className="rounded-xl border border-slate-800 bg-slate-950/60 overflow-hidden">
                 <button
                   type="button"
                   onClick={() => setIsThoughtExpanded(!isThoughtExpanded)}
-                  className="w-full flex items-center justify-between px-4 py-3 bg-slate-900/30 hover:bg-slate-900/50 transition-colors"
+                  className="w-full flex items-center justify-between px-3 py-2 bg-slate-900/30 hover:bg-slate-900/50 transition-colors cursor-pointer"
                 >
                   <div className="flex items-center gap-2">
                     <div className="relative">
@@ -3563,80 +3760,142 @@ export const AgentAnalysisPanel = React.forwardRef<AgentAnalysisPanelHandle, Age
               </div>
             )}
 
-            {trace.nodes
-              .filter(node => node.status !== "waiting")
-              .map((node, index, filteredNodes) => (
-                <div key={node.id} className="relative flex gap-4">
-                  {index < filteredNodes.length - 1 && (
-                    <div className={`absolute left-[15px] top-8 bottom-[-16px] w-[2px] ${node.status === "completed" ? "bg-blue-600/50" : "bg-slate-800"
-                      }`} />
-                  )}
-                  <div className={`relative z-10 flex h-8 w-8 shrink-0 items-center justify-center rounded-full border text-xs font-bold transition-all duration-500 ${node.status === "completed"
-                    ? "border-blue-500 bg-blue-600 text-white shadow-[0_0_10px_rgba(37,99,235,0.4)]"
-                    : node.status === "running"
-                      ? "border-amber-500 bg-amber-950/50 text-amber-400 animate-pulse"
-                      : "border-slate-800 bg-slate-900 text-slate-500"
-                    }`}>
-                    {node.status === "completed" ? <CheckCircle2 className="h-4 w-4" /> : index + 1}
-                  </div>
-                  <div className={`flex-1 rounded-2xl border p-4 transition-all duration-500 ${node.status === "running"
-                    ? "border-amber-500/50 bg-amber-950/10 shadow-[0_0_15px_rgba(245,158,11,0.05)]"
-                    : node.status === "completed"
-                      ? "border-slate-800 bg-slate-900/40"
-                      : "border-slate-800/30 bg-transparent opacity-50"
-                    }`}>
-                    <div className="flex flex-wrap items-center justify-between gap-3">
-                      <div className="flex items-center gap-2">
-                        {statusIconMap[node.status]}
-                        <span className="text-xs font-bold text-slate-100">{node.nodeName}</span>
-                      </div>
-                      <span
-                        className={`rounded-full border px-2.5 py-0.5 text-[9px] font-bold tracking-wider uppercase ${resourceColorMap[node.resourceType]}`}
+            {/* 紧凑单行手风琴步骤列表：运行中自动展开，完成后自动收起，结论紧跟下方 */}
+            <div className="space-y-1.5">
+              {trace.nodes
+                .filter(node => node.status !== "waiting")
+                .map((node, index) => {
+                  const isExpanded =
+                    expandedNodeIds[node.id] !== undefined
+                      ? expandedNodeIds[node.id]
+                      : node.status === "running";
+                  return (
+                    <div
+                      key={node.id}
+                      className={`rounded-xl border overflow-hidden transition-all duration-300 ${node.status === "running"
+                        ? "border-amber-500/50 bg-amber-950/15 shadow-[0_0_12px_rgba(245,158,11,0.08)]"
+                        : node.status === "completed"
+                          ? "border-slate-800/90 bg-slate-900/45"
+                          : "border-slate-800/40 bg-slate-950/30 opacity-60"
+                        }`}
+                    >
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setExpandedNodeIds((prev) => ({
+                            ...prev,
+                            [node.id]: !isExpanded,
+                          }))
+                        }
+                        className="w-full flex items-center justify-between gap-2 px-3 py-2 text-left hover:bg-white/[0.02] transition-colors cursor-pointer"
                       >
-                        {node.resourceType} · {node.resourceName}
-                      </span>
-                    </div>
-                    <div className="mt-1.5 flex items-center gap-1.5 text-[10px] font-medium text-blue-400/80">
-                      <Search className="h-3 w-3" />
-                      角色：{node.role}
-                    </div>
-                    <div className="mt-2.5 text-xs leading-relaxed text-slate-400">
-                      {node.status === "running" ? (
-                        <div className="flex items-center gap-1">
-                          <span className="h-1 w-1 animate-bounce rounded-full bg-amber-400" />
-                          <span className="h-1 w-1 animate-bounce rounded-full bg-amber-400 [animation-delay:0.2s]" />
-                          <span className="h-1 w-1 animate-bounce rounded-full bg-amber-400 [animation-delay:0.4s]" />
-                          <span className="ml-1 italic text-amber-400/70">正在调取知识库并生成分析摘要...</span>
+                        <div className="flex items-center gap-2 min-w-0 flex-1">
+                          <span
+                            className={`flex h-5 w-5 shrink-0 items-center justify-center rounded-md border text-[10px] font-bold ${node.status === "running"
+                              ? "bg-amber-500/20 text-amber-400 border-amber-500/50 animate-pulse"
+                              : node.resourceType === "agent"
+                                ? "bg-purple-500/15 text-purple-400 border-purple-500/30"
+                                : node.resourceType === "tool"
+                                  ? "bg-amber-500/15 text-amber-400 border-amber-500/30"
+                                  : node.resourceType === "videoLibrary"
+                                    ? "bg-indigo-500/15 text-indigo-400 border-indigo-500/30"
+                                    : node.resourceType === "audioLibrary"
+                                      ? "bg-sky-500/15 text-sky-400 border-sky-500/30"
+                                      : "bg-emerald-500/15 text-emerald-400 border-emerald-500/30"
+                              }`}
+                          >
+                            {node.resourceType === "agent" ? (
+                              <Bot className="h-3 w-3" />
+                            ) : node.resourceType === "tool" ? (
+                              <Cpu className="h-3 w-3" />
+                            ) : node.resourceType === "videoLibrary" ? (
+                              <Film className="h-3 w-3" />
+                            ) : node.resourceType === "audioLibrary" ? (
+                              <Mic className="h-3 w-3" />
+                            ) : (
+                              <Database className="h-3 w-3" />
+                            )}
+                          </span>
+                          <span className="text-xs font-bold text-slate-100 truncate">
+                            {node.nodeName}
+                          </span>
                         </div>
-                      ) : node.status === "completed" ? (
-                        <TypewriterText text={node.summary} speed={15} skip={isHistoryRestored} />
-                      ) : (
-                        <span className="italic text-slate-600">等待节点激活...</span>
-                      )}
+
+                        <div className="flex items-center gap-2 shrink-0">
+                          <span
+                            className={`text-[10px] font-semibold ${node.status === "running"
+                              ? "text-amber-400 animate-pulse"
+                              : node.status === "completed"
+                                ? "text-emerald-400/90"
+                                : "text-slate-500"
+                              }`}
+                          >
+                            {node.status === "running"
+                              ? "执行中..."
+                              : node.status === "completed"
+                                ? "已完成"
+                                : "待执行"}
+                          </span>
+                          <ChevronDown
+                            className={`h-3.5 w-3.5 text-slate-500 transition-transform duration-200 ${isExpanded ? "rotate-180" : ""
+                              }`}
+                          />
+                        </div>
+                      </button>
+
+                      <AnimatePresence initial={false}>
+                        {isExpanded && (
+                          <motion.div
+                            initial={{ height: 0, opacity: 0 }}
+                            animate={{ height: "auto", opacity: 1 }}
+                            exit={{ height: 0, opacity: 0 }}
+                            transition={{ duration: 0.2 }}
+                            className="overflow-hidden"
+                          >
+                            <div className="px-3 pb-2.5 pt-2 border-t border-slate-800/50 space-y-1.5">
+                              <div className="flex flex-wrap items-center justify-between gap-1.5">
+                                <div className="flex items-center gap-1 text-[10px] font-medium text-blue-400/80">
+                                  <Search className="h-3 w-3 shrink-0" />
+                                  <span>角色：{node.role}</span>
+                                </div>
+                                <span
+                                  className={`rounded-md border px-2 py-0.5 text-[9px] font-bold tracking-wider uppercase truncate max-w-[200px] ${resourceColorMap[node.resourceType]}`}
+                                >
+                                  {node.resourceName}
+                                </span>
+                              </div>
+                              <div className="text-[11px] leading-relaxed text-slate-300">
+                                {node.status === "running" ? (
+                                  <div className="flex items-center gap-1 py-0.5">
+                                    <span className="h-1 w-1 animate-bounce rounded-full bg-amber-400" />
+                                    <span className="h-1 w-1 animate-bounce rounded-full bg-amber-400 [animation-delay:0.2s]" />
+                                    <span className="h-1 w-1 animate-bounce rounded-full bg-amber-400 [animation-delay:0.4s]" />
+                                    <span className="ml-1 italic text-amber-400/80">正在调取知识库并生成分析摘要...</span>
+                                  </div>
+                                ) : node.status === "completed" ? (
+                                  <TypewriterText text={node.summary} speed={15} skip={true} />
+                                ) : (
+                                  <span className="italic text-slate-600">等待节点激活...</span>
+                                )}
+                              </div>
+                            </div>
+                          </motion.div>
+                        )}
+                      </AnimatePresence>
                     </div>
+                  );
+                })}
+            </div>
 
-                    {/* Evidence Display Area (Removed image as requested to show only text) */}
-                  </div>
-                </div>
-              ))}
-
-            {/* 最终结果输出 - 回到滚动区域作为整体展示 */}
-            {internalIsWaitingForApi && (
-              <div className="mt-4 flex flex-col items-center justify-center p-8 rounded-2xl border border-blue-500/20 bg-blue-950/5 animate-pulse">
-                <div className="relative">
-                  <div className="h-12 w-12 rounded-full border-2 border-blue-500/20 border-t-blue-500 animate-spin" />
-                  <div className="absolute inset-0 flex items-center justify-center">
-                    <Activity className="h-5 w-5 text-blue-400 animate-pulse" />
-                  </div>
-                </div>
-                <p className="mt-4 text-xs font-bold text-blue-400 tracking-widest uppercase">
-                  正在同步远程模型深度研判结论...
-                </p>
-                <div className="mt-2 flex gap-1">
-                  <span className="h-1 w-1 rounded-full bg-blue-500 animate-bounce [animation-delay:0s]" />
-                  <span className="h-1 w-1 rounded-full bg-blue-500 animate-bounce [animation-delay:0.2s]" />
-                  <span className="h-1 w-1 rounded-full bg-blue-500 animate-bounce [animation-delay:0.4s]" />
-                </div>
+            {/* 最终结果输出 - 轻量单行弱化推理提示，不抢视觉焦点 */}
+            {(internalIsWaitingForApi || (isAnalyzing && !showFinalResult && !hasError)) && (
+              <div className="mt-1.5 flex items-center gap-2.5 px-3 py-2 rounded-xl border border-slate-800/60 bg-slate-950/35 text-[11px] text-slate-400">
+                <span className="h-3.5 w-3.5 shrink-0 rounded-full border-[1.5px] border-slate-700 border-t-blue-400/80 animate-spin" />
+                <span className="font-medium tracking-wide">
+                  {internalIsWaitingForApi
+                    ? "正在汇聚节点结果并生成研判结论..."
+                    : "AI 引擎协同推理中..."}
+                </span>
               </div>
             )}
 

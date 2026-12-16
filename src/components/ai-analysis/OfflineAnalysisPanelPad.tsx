@@ -267,37 +267,39 @@ export const OfflineAnalysisPanelPad: React.FC<OfflineAnalysisPanelPadProps> = (
   };
 
   return (
-    <div className="flex-1 min-h-0 flex flex-col justify-between gap-3 text-xs">
-      {/* Tab Switcher - Generous 44px min targets */}
-      <div className="flex flex-col gap-2 pb-2 border-b border-slate-800/50 shrink-0">
-        <div className="flex items-center gap-2 rounded-2xl border border-slate-800 bg-slate-950/60 p-1 w-full">
-          <motion.button
+    <div className="flex-1 min-h-0 flex flex-col justify-between gap-2.5 text-xs">
+      {/* Unified Compact Pad Toolbar (matches RealtimeAnalysisPanelPad & top header) */}
+      <div className="flex items-center justify-between gap-2 pb-2 border-b border-slate-800/60 shrink-0">
+        <div className="flex items-center bg-slate-950/70 p-0.5 rounded-lg border border-slate-800/80 h-8 shrink-0">
+          <button
             type="button"
-            whileTap={{ scale: 0.95 }}
             onClick={() => onTabChange("offline")}
-            className={`flex-1 rounded-xl py-2 text-xs font-bold transition-all flex items-center justify-center gap-2 ${
+            className={`h-full px-3 rounded-md text-xs font-semibold transition-all flex items-center gap-1.5 cursor-pointer ${
               activeTab === "offline"
-                ? "bg-blue-600 text-white shadow-md shadow-blue-900/20"
+                ? "bg-blue-600 text-white shadow-sm"
                 : "text-slate-400 hover:text-slate-200"
             }`}
           >
-            <Camera className="h-4 w-4" />
-            离线分析 (Offline)
-          </motion.button>
-          <motion.button
+            <Camera className="h-3.5 w-3.5" />
+            离线分析
+          </button>
+          <button
             type="button"
-            whileTap={{ scale: 0.95 }}
             onClick={() => onTabChange("realtime")}
-            className={`flex-1 rounded-xl py-2 text-xs font-bold transition-all flex items-center justify-center gap-2 ${
+            className={`h-full px-3 rounded-md text-xs font-semibold transition-all flex items-center gap-1.5 cursor-pointer ${
               activeTab === "realtime"
-                ? "bg-blue-600 text-white shadow-md shadow-blue-900/20"
+                ? "bg-blue-600 text-white shadow-sm"
                 : "text-slate-400 hover:text-slate-200"
             }`}
           >
-            <Radio className="h-4 w-4" />
-            实时分析 (Realtime)
-          </motion.button>
+            <Radio className="h-3.5 w-3.5" />
+            实时分析
+          </button>
         </div>
+
+        <span className="text-[11px] text-slate-400 font-medium">
+          已载入 <span className="font-mono font-bold text-blue-400">{assets.length}</span> 份素材
+        </span>
       </div>
 
       <input

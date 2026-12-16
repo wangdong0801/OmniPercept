@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { BrainCircuit, CheckCircle2, PlaySquare, Sparkles, ChevronLeft, ChevronRight, Video, Camera, Mic, Info, ArrowRight, Database, SlidersHorizontal } from "lucide-react";
+import { BrainCircuit, CheckCircle2, PlaySquare, Sparkles, ChevronLeft, ChevronRight, Video, Camera, Mic, Info, ArrowRight, Database, SlidersHorizontal, Clock } from "lucide-react";
 import { AnimatePresence, motion } from "motion/react";
 import {
   AgentAnalysisResult,
@@ -124,9 +124,16 @@ const buildResult = (
 interface AiAnalysisWorkspacePadProps {
   aiMode?: "mock" | "local" | "gemini" | "qwen";
   onActiveTaskChange?: (active: boolean) => void;
+  onRealtimeStatusChange?: (status: RealtimeStatus) => void;
+  historyOpenTrigger?: number;
 }
 
-export const AiAnalysisWorkspacePad: React.FC<AiAnalysisWorkspacePadProps> = ({ aiMode = "mock", onActiveTaskChange }) => {
+export const AiAnalysisWorkspacePad: React.FC<AiAnalysisWorkspacePadProps> = ({
+  aiMode = "mock",
+  onActiveTaskChange,
+  onRealtimeStatusChange,
+  historyOpenTrigger = 0,
+}) => {
   const [activeTab, setActiveTab] = useState<AiWorkspaceTab>("realtime");
 
   // Load dynamic templates from configStore
@@ -216,6 +223,11 @@ export const AiAnalysisWorkspacePad: React.FC<AiAnalysisWorkspacePadProps> = ({ 
   const [selectedTemplate, setSelectedTemplate] = useState<AgentTemplate>(() => {
     return getPreferredTemplate(dynamicTemplates, "realtime");
   });
+  const [pendingTemplate, setPendingTemplate] = useState<AgentTemplate | null>(null);
+  const pendingTemplateRef = useRef<AgentTemplate | null>(null);
+  useEffect(() => {
+    pendingTemplateRef.current = pendingTemplate;
+  }, [pendingTemplate]);
   const [isCapturing, setIsCapturing] = useState(false);
   const [carouselIndex, setCarouselIndex] = useState(() => {
     const idx = dynamicTemplates.findIndex((t) => t.id === getPreferredTemplate(dynamicTemplates, "realtime").id);
@@ -225,10 +237,10 @@ export const AiAnalysisWorkspacePad: React.FC<AiAnalysisWorkspacePadProps> = ({ 
 
   useEffect(() => {
     const idx = dynamicTemplates.findIndex((t) => t.id === selectedTemplate.id);
-    if (idx !== -1 && idx !== carouselIndex) {
+    if (idx !== -1) {
       setCarouselIndex(idx);
     }
-  }, [selectedTemplate.id, carouselIndex, dynamicTemplates]);
+  }, [selectedTemplate.id, dynamicTemplates]);
   const [history, setHistory] = useState<AnalysisHistoryItem[]>(() => {
     const saved = localStorage.getItem(HISTORY_STORAGE_KEY);
     return saved ? JSON.parse(saved) : [];
@@ -270,6 +282,7 @@ export const AiAnalysisWorkspacePad: React.FC<AiAnalysisWorkspacePadProps> = ({ 
 
   const realtimePanelRef = useRef<RealtimeAnalysisPanelPadHandle>(null);
   const agentPanelRef = useRef<AgentAnalysisPanelHandle>(null);
+  const templateCardRefs = useRef<Record<string, HTMLButtonElement | null>>({});
   const timeoutsRef = useRef<number[]>([]);
 
   const [activeRecordingTask, setActiveRecordingTask] = useState<RecordingTask | null>(() => {
@@ -379,6 +392,7 @@ export const AiAnalysisWorkspacePad: React.FC<AiAnalysisWorkspacePadProps> = ({ 
     (options: { clearAssets?: boolean; clearAnalysis?: boolean } = { clearAssets: true, clearAnalysis: true }) => {
       setActiveRecordingTask(null);
       localStorage.removeItem(ACTIVE_TASK_KEY);
+      setPendingTemplate(null);
 
       resetAnalysisState("realtime", options);
 
@@ -677,6 +691,12 @@ export const AiAnalysisWorkspacePad: React.FC<AiAnalysisWorkspacePadProps> = ({ 
         }
 
         try {
+          // 切换到预约的模版，在下一轮分析中正式生效
+          if (pendingTemplateRef.current) {
+            setSelectedTemplate(pendingTemplateRef.current);
+            setPendingTemplate(null);
+          }
+
           resetAnalysisState();
 
           const runCycle = async () => {
@@ -708,6 +728,14 @@ export const AiAnalysisWorkspacePad: React.FC<AiAnalysisWorkspacePadProps> = ({ 
 
     return () => clearInterval(timer);
   }, [activeRecordingTask, currentIsAnalyzing, handleCaptureAndStart]);
+
+  // 手动分析结束时，若存在预约的新模版，则立即生效切换
+  useEffect(() => {
+    if (!currentIsAnalyzing && pendingTemplate && !activeRecordingTask) {
+      setSelectedTemplate(pendingTemplate);
+      setPendingTemplate(null);
+    }
+  }, [currentIsAnalyzing, pendingTemplate, activeRecordingTask]);
 
   useEffect(() => {
     if (onActiveTaskChange) {
@@ -741,14 +769,27 @@ export const AiAnalysisWorkspacePad: React.FC<AiAnalysisWorkspacePadProps> = ({ 
     setOfflineAssets((prev) => prev.filter((asset) => asset.id !== assetId));
   }, []);
 
-  const handleSelectTemplate = useCallback((template: AgentTemplate) => {
-    setSelectedTemplate(template);
-  }, []);
+  const handleSelectTemplate = useCallback(
+    (template: AgentTemplate) => {
+      if (activeRecordingTask || currentIsAnalyzing) {
+        if (template.id === selectedTemplate.id) {
+          setPendingTemplate(null);
+        } else {
+          setPendingTemplate(template);
+        }
+      } else {
+        setSelectedTemplate(template);
+        setPendingTemplate(null);
+      }
+    },
+    [activeRecordingTask, currentIsAnalyzing, selectedTemplate.id],
+  );
 
   const handleStatusChange = useCallback((status: RealtimeStatus, error?: string | null) => {
     setRealtimeStatus(status);
     setRealtimeError(error || null);
-  }, []);
+    onRealtimeStatusChange?.(status);
+  }, [onRealtimeStatusChange]);
 
   const triggerRealtimeConnect = useCallback(() => {
     updateCurrentTrace(null);
@@ -777,6 +818,31 @@ export const AiAnalysisWorkspacePad: React.FC<AiAnalysisWorkspacePadProps> = ({ 
     }));
   }, []);
 
+  const handleAddLocalImageFromPanel = useCallback(
+    (imageDataUrl: string, fileName: string) => {
+      if (activeTab === "offline") {
+        setOfflineAssets((prev) => [
+          {
+            id: `asset_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+            type: "capture",
+            name: fileName,
+            mimeType: "image/jpeg",
+            dataUrl: imageDataUrl,
+            createdAt: new Date().toISOString(),
+            sourceLabel: "现场拍照/上传",
+          },
+          ...prev,
+        ]);
+      } else {
+        setRealtimeState((prev) => ({
+          ...prev,
+          captures: [...prev.captures, { id: `cap_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`, image: imageDataUrl, rect: null }],
+        }));
+      }
+    },
+    [activeTab],
+  );
+
   const handleRestoreHistory = useCallback(
     (item: AnalysisHistoryItem) => {
       resetAnalysisState();
@@ -785,6 +851,7 @@ export const AiAnalysisWorkspacePad: React.FC<AiAnalysisWorkspacePadProps> = ({ 
     const template = dynamicTemplates.find((t) => t.id === item.templateId);
     if (template) {
       setSelectedTemplate(template);
+      setPendingTemplate(null);
     }
 
       if (item.mode === "offline") {
@@ -885,25 +952,37 @@ export const AiAnalysisWorkspacePad: React.FC<AiAnalysisWorkspacePadProps> = ({ 
   );
 
   const handleRemoveCapture = useCallback((id: string) => {
-    setRealtimeState((prev) => ({
-      ...prev,
-      captures: prev.captures.filter((item) => item.id !== id),
-    }));
-  }, []);
+    if (activeTab === "offline") {
+      setOfflineAssets((prev) => prev.filter((item) => item.id !== id));
+    } else {
+      setRealtimeState((prev) => ({
+        ...prev,
+        captures: prev.captures.filter((item) => item.id !== id),
+      }));
+    }
+  }, [activeTab]);
 
   const handleRemoveVideo = useCallback((id: string) => {
-    setRealtimeState((prev) => ({
-      ...prev,
-      videos: prev.videos.filter((item) => item.id !== id),
-    }));
-  }, []);
+    if (activeTab === "offline") {
+      setOfflineAssets((prev) => prev.filter((item) => item.id !== id));
+    } else {
+      setRealtimeState((prev) => ({
+        ...prev,
+        videos: prev.videos.filter((item) => item.id !== id),
+      }));
+    }
+  }, [activeTab]);
 
   const handleRemoveAudio = useCallback((id: string) => {
-    setRealtimeState((prev) => ({
-      ...prev,
-      audios: prev.audios.filter((item) => item.id !== id),
-    }));
-  }, []);
+    if (activeTab === "offline") {
+      setOfflineAssets((prev) => prev.filter((item) => item.id !== id));
+    } else {
+      setRealtimeState((prev) => ({
+        ...prev,
+        audios: prev.audios.filter((item) => item.id !== id),
+      }));
+    }
+  }, [activeTab]);
 
   const handlePrev = useCallback(() => {
     setSlideDirection(-1);
@@ -926,11 +1005,18 @@ export const AiAnalysisWorkspacePad: React.FC<AiAnalysisWorkspacePadProps> = ({ 
   }, [handleSelectTemplate, dynamicTemplates]);
 
   const handleGoTo = useCallback((index: number) => {
-    setSlideDirection(index > carouselIndex ? 1 : -1);
-    setCarouselIndex(index);
     const nextTemplate = dynamicTemplates[index];
+    if (!nextTemplate) return;
+    if (!(activeRecordingTask || currentIsAnalyzing)) {
+      setSlideDirection(index > carouselIndex ? 1 : -1);
+      setCarouselIndex(index);
+    }
     handleSelectTemplate(nextTemplate);
-  }, [carouselIndex, handleSelectTemplate, dynamicTemplates]);
+    const cardEl = templateCardRefs.current[nextTemplate.id];
+    if (cardEl) {
+      cardEl.scrollIntoView({ behavior: "smooth", inline: "center", block: "nearest" });
+    }
+  }, [activeRecordingTask, currentIsAnalyzing, carouselIndex, handleSelectTemplate, dynamicTemplates]);
 
   const getTemplateIcon = useCallback((id: string) => {
     switch (id) {
@@ -946,11 +1032,11 @@ export const AiAnalysisWorkspacePad: React.FC<AiAnalysisWorkspacePadProps> = ({ 
   }, []);
 
   return (
-    <div className="flex h-full w-full flex-row items-stretch gap-4 overflow-hidden select-none">
-      {/* Left side: Main workspace area (65% width) */}
-      <div className="flex w-[65%] flex-col gap-4 overflow-hidden">
-        {/* Active workspace container */}
-        <div className="flex-1 min-h-0 overflow-hidden rounded-2xl border border-slate-800/80 bg-[#111827] p-4 shadow-lg flex flex-col">
+    <div className="flex h-full w-full flex-row items-stretch gap-3 overflow-hidden select-none">
+      {/* Left side: Main workspace area (60% width) */}
+      <div className="flex w-[60%] flex-col gap-3 overflow-hidden">
+        {/* Active workspace container (~68% vertical height, natural 16:9 fit for video) */}
+        <div className="flex-[68] min-h-0 overflow-hidden rounded-2xl border border-slate-800/80 bg-[#111827] p-3 shadow-lg flex flex-col">
           {activeTab === "offline" ? (
             <OfflineAnalysisPanelPad
               assets={offlineAssets}
@@ -983,169 +1069,135 @@ export const AiAnalysisWorkspacePad: React.FC<AiAnalysisWorkspacePadProps> = ({ 
           )}
         </div>
 
-        {/* Horizontal sliding template selector - Replaced with an elegant Carousel to prevent clipping */}
-        <div className="shrink-0 rounded-2xl border border-slate-800 bg-[#111827] p-4 shadow-lg flex flex-col gap-3">
-          <div className="flex items-center justify-between">
-            <div className="flex items-center gap-2">
-              <Sparkles className="h-4 w-4 text-blue-400" />
-              <h2 className="text-xs font-black uppercase tracking-wider text-slate-100">
-                AI 智能巡检模版
+        {/* Balanced touch-friendly horizontal template selector (~32% vertical height) */}
+        <div className="flex-[32] min-h-[175px] max-h-[215px] rounded-2xl border border-slate-800 bg-[#111827] px-3.5 py-3 shadow-lg flex flex-col gap-2.5 overflow-hidden">
+          <div className="flex items-center justify-between gap-2 shrink-0">
+            <div className="flex items-center gap-2 min-w-0">
+              <Sparkles className="h-4 w-4 text-blue-400 shrink-0" />
+              <h2 className="text-xs font-bold tracking-wider text-slate-100 shrink-0">
+                分析模版
               </h2>
-              <span className="text-[10px] text-slate-500 font-medium">
-                左右切换浏览与选用业务模式
+              <span className="truncate rounded-md bg-blue-950/50 border border-blue-800/40 px-2 py-0.5 text-[10px] font-semibold text-blue-300">
+                当前：{selectedTemplate?.name}
               </span>
             </div>
-            {/* Index indicator */}
-            <div className="flex items-center gap-1.5 bg-slate-950/60 px-2 py-0.5 rounded-full border border-slate-800/40 font-mono text-[9px] font-black text-slate-400">
-              <span className="text-blue-400">{carouselIndex + 1}</span>
-              <span>/</span>
-              <span>{dynamicTemplates.length}</span>
+            <div className="flex items-center gap-1.5 shrink-0">
+              <span className="text-[10px] text-slate-500">左右滑动点选</span>
+              <span className="bg-slate-950/60 px-2 py-0.5 rounded-full border border-slate-800/40 font-mono text-[10px] font-bold text-slate-400">
+                <span className="text-blue-400">{carouselIndex + 1}</span>/{dynamicTemplates.length}
+              </span>
             </div>
           </div>
 
-          {/* Carousel Layout wrapper */}
-          <div className="flex items-center gap-3 w-full relative">
-            {/* Left Button */}
-            <motion.button
-              type="button"
-              whileTap={{ scale: 0.9 }}
-              onClick={handlePrev}
-              disabled={dynamicTemplates.length <= 1}
-              className={`h-10 w-10 shrink-0 rounded-xl bg-slate-950/60 border border-slate-800 flex items-center justify-center text-slate-400 hover:text-slate-200 hover:border-slate-700 hover:bg-slate-900 transition-all cursor-pointer ${dynamicTemplates.length <= 1 ? 'opacity-50 cursor-not-allowed' : ''}`}
-            >
-              <ChevronLeft className="h-5 w-5" />
-            </motion.button>
-
-            {/* Slide Viewport */}
-            <div className="flex-1 min-w-0 bg-slate-950/40 rounded-xl border border-slate-800/50 p-3.5 h-[115px] overflow-hidden relative flex items-center">
-              <AnimatePresence mode="wait" custom={slideDirection}>
-                {dynamicTemplates.length > 0 && (
-                  <motion.div
-                    key={carouselIndex}
-                    custom={slideDirection}
-                    variants={{
-                      enter: (dir: number) => ({
-                        x: dir > 0 ? 30 : -30,
-                        opacity: 0,
-                      }),
-                      center: {
-                        x: 0,
-                        opacity: 1,
-                      },
-                      exit: (dir: number) => ({
-                        x: dir < 0 ? 30 : -30,
-                        opacity: 0,
-                      }),
-                    }}
-                    initial="enter"
-                    animate="center"
-                    exit="exit"
-                    transition={{ duration: 0.15, ease: "easeInOut" }}
-                    className="w-full h-full flex items-center justify-between gap-4 text-xs"
-                  >
-                    {/* Left Column: Template metadata */}
-                    <div className="flex-1 min-w-0 flex items-start gap-3">
-                      <div className="h-11 w-11 rounded-xl bg-slate-900 border border-slate-800 flex items-center justify-center shrink-0">
-                        {getTemplateIcon(dynamicTemplates[carouselIndex].id)}
+          {/* Horizontal scrollable one-tap template cards */}
+          <div className="flex-1 min-h-0 flex items-stretch gap-2.5 overflow-x-auto pb-1 custom-scrollbar snap-x snap-mandatory">
+            {dynamicTemplates.map((tmpl, idx) => {
+              const isSelected = tmpl.id === selectedTemplate.id;
+              const isPending = tmpl.id === pendingTemplate?.id;
+              const isBusy = !!activeRecordingTask || currentIsAnalyzing;
+              const resourceLabel =
+                [...tmpl.videoLibraries, ...tmpl.imageLibraries, ...tmpl.audioLibraries][0] ||
+                tmpl.tools[0] ||
+                "多模态 Agent";
+              return (
+                <button
+                  key={tmpl.id}
+                  ref={(el) => {
+                    templateCardRefs.current[tmpl.id] = el;
+                  }}
+                  type="button"
+                  onClick={() => handleGoTo(idx)}
+                  className={`snap-start shrink-0 w-[calc((100%-20px)/3)] min-w-[185px] h-full rounded-xl border p-3 text-left transition-all active:scale-[0.98] flex flex-col justify-between gap-1.5 cursor-pointer ${
+                    isSelected
+                      ? "border-blue-500 bg-gradient-to-b from-blue-950/40 to-slate-900/60 shadow-[0_0_18px_rgba(59,130,246,0.22)] ring-1 ring-blue-500/30"
+                      : isPending
+                        ? "border-amber-500/80 bg-gradient-to-b from-amber-950/35 to-slate-900/60 shadow-[0_0_18px_rgba(245,158,11,0.22)] ring-1 ring-amber-500/30"
+                        : "border-slate-800/80 bg-slate-950/50 hover:border-slate-700 hover:bg-slate-900/70"
+                  }`}
+                >
+                  <div className="space-y-1.5 min-w-0">
+                    <div className="flex items-center justify-between gap-1.5">
+                      <div className="flex items-center gap-1.5 min-w-0">
+                        <span className="shrink-0">{getTemplateIcon(tmpl.id)}</span>
+                        <span
+                          title={tmpl.name}
+                          className={`text-[13px] font-bold truncate ${
+                            isSelected
+                              ? "text-blue-300"
+                              : isPending
+                                ? "text-amber-300"
+                                : "text-slate-100"
+                          }`}
+                        >
+                          {tmpl.name}
+                        </span>
                       </div>
-                      <div className="flex-1 min-w-0 space-y-1">
-                        <div className="flex items-center gap-1.5 flex-wrap">
-                          <span className="text-[14px] font-bold text-slate-100 truncate">
-                            {dynamicTemplates[carouselIndex].name}
-                          </span>
-                          {/* Mode Badge - Simplified to generic classification */}
-                          <span className="text-[9px] px-1.5 py-0.5 rounded bg-blue-950/40 border border-blue-900/30 text-blue-400 font-bold uppercase tracking-wider scale-95 origin-left animate-pulse">
-                            多模态 Agent
-                          </span>
-                        </div>
-                        <p className="text-[11px] text-slate-400 leading-relaxed line-clamp-2 pr-1">
-                          {dynamicTemplates[carouselIndex].description}
-                        </p>
-                      </div>
+                      {isSelected ? (
+                        <CheckCircle2 className="h-4 w-4 text-blue-400 shrink-0" />
+                      ) : isPending ? (
+                        <Clock className="h-4 w-4 text-amber-400 shrink-0 animate-pulse" />
+                      ) : null}
                     </div>
+                    <p className="text-[11px] text-slate-400 line-clamp-2 leading-relaxed">
+                      {tmpl.description}
+                    </p>
+                  </div>
 
-                    {/* Right Column: Dynamic Info & Selection button */}
-                    <div className="w-[42%] shrink-0 border-l border-slate-800/60 pl-4 h-full flex flex-col justify-between py-0.5">
-                      {/* Dependent details */}
-                      <div className="space-y-1">
-                        <div className="flex items-center gap-1.5 text-[10px] text-slate-400">
-                          <Database className="h-3.5 w-3.5 text-slate-500 shrink-0" />
-                          <span className="font-bold shrink-0">依赖能力:</span>
-                          <span className="truncate text-slate-300">
-                            {[
-                              ...dynamicTemplates[carouselIndex].videoLibraries,
-                              ...dynamicTemplates[carouselIndex].imageLibraries,
-                              ...dynamicTemplates[carouselIndex].audioLibraries,
-                            ].join(" / ") || "系统原生"}
-                          </span>
-                        </div>
-                        <div className="flex items-center gap-1.5 text-[10px] text-slate-400">
-                          <SlidersHorizontal className="h-3.5 w-3.5 text-slate-500 shrink-0" />
-                          <span className="font-bold shrink-0">研判工具:</span>
-                          <span className="truncate text-slate-300">
-                            {dynamicTemplates[carouselIndex].tools.join(" / ") || "通用工具"}
-                          </span>
-                        </div>
-                      </div>
-
-                      {/* Selector Status Button */}
-                      <div className="flex items-center justify-between gap-1.5 mt-1.5">
-                        {dynamicTemplates[carouselIndex].id === selectedTemplate.id ? (
-                          <div className="flex items-center gap-1.5 text-[10px] text-emerald-400 font-bold">
-                            <span className="relative flex h-2 w-2">
-                              <span className="animate-ping absolute inline-flex h-full w-full rounded-full bg-emerald-400 opacity-75"></span>
-                              <span className="relative inline-flex rounded-full h-2 w-2 bg-emerald-500"></span>
-                            </span>
-                            当前已选用
-                          </div>
-                        ) : (
-                          <motion.button
-                            type="button"
-                            whileTap={{ scale: 0.95 }}
-                            onClick={() => handleSelectTemplate(dynamicTemplates[carouselIndex])}
-                            className="text-[10px] font-black bg-blue-600 hover:bg-blue-500 text-white px-3.5 py-1.5 rounded-lg transition-all shadow-md shadow-blue-900/20 cursor-pointer"
-                          >
-                            选用该模版
-                          </motion.button>
-                        )}
-                      </div>
-                    </div>
-                  </motion.div>
-                )}
-              </AnimatePresence>
-            </div>
-
-            {/* Right Button */}
-            <motion.button
-              type="button"
-              whileTap={{ scale: 0.9 }}
-              onClick={handleNext}
-              disabled={dynamicTemplates.length <= 1}
-              className={`h-10 w-10 shrink-0 rounded-xl bg-slate-950/60 border border-slate-800 flex items-center justify-center text-slate-400 hover:text-slate-200 hover:border-slate-700 hover:bg-slate-900 transition-all cursor-pointer ${dynamicTemplates.length <= 1 ? 'opacity-50 cursor-not-allowed' : ''}`}
-            >
-              <ChevronRight className="h-5 w-5" />
-            </motion.button>
-          </div>
-
-          {/* Dots Indicator */}
-          <div className="flex items-center justify-center gap-1 mt-0.5 shrink-0">
-            {dynamicTemplates.map((_, idx) => (
-              <button
-                key={idx}
-                type="button"
-                onClick={() => handleGoTo(idx)}
-                className={`h-1 rounded-full transition-all duration-300 cursor-pointer ${
-                  idx === carouselIndex ? "w-3.5 bg-blue-500" : "w-1 bg-slate-800 hover:bg-slate-700"
-                }`}
-                aria-label={`Go to slide ${idx + 1}`}
-              />
-            ))}
+                  <div className={`flex items-center justify-between gap-2 pt-1 border-t ${
+                    isSelected
+                      ? "border-blue-500/20"
+                      : isPending
+                        ? "border-amber-500/25"
+                        : "border-slate-800/60"
+                  }`}>
+                    <span className={`truncate text-[10px] px-2 py-0.5 rounded-md max-w-[125px] border ${
+                      isSelected
+                        ? "text-blue-300/90 bg-blue-500/10 border-blue-500/25"
+                        : isPending
+                          ? "text-amber-300/90 bg-amber-500/10 border-amber-500/25"
+                          : "text-slate-400 bg-slate-900/80 border-slate-800/80"
+                    }`}>
+                      {resourceLabel}
+                    </span>
+                    {pendingTemplate && isSelected ? (
+                      <span className="inline-flex items-center gap-1 rounded bg-emerald-500/15 px-1.5 py-0.5 text-[10px] font-semibold text-emerald-400 border border-emerald-500/30 shrink-0">
+                        <span className="h-1.5 w-1.5 rounded-full bg-emerald-400 animate-pulse" />
+                        本轮运行中
+                      </span>
+                    ) : isPending ? (
+                      <span className="inline-flex items-center gap-1 rounded bg-amber-500/15 px-1.5 py-0.5 text-[10px] font-semibold text-amber-300 border border-amber-500/35 shrink-0">
+                        <span className="h-1.5 w-1.5 rounded-full bg-amber-400 animate-pulse" />
+                        下轮分析生效
+                      </span>
+                    ) : (
+                      <span
+                        className={`text-[10px] font-bold shrink-0 ${
+                          isSelected
+                            ? "text-blue-400"
+                            : isBusy
+                              ? "text-amber-400/80"
+                              : "text-slate-500"
+                        }`}
+                      >
+                        {isSelected
+                          ? "当前已选"
+                          : pendingTemplate
+                            ? "更换下轮模版"
+                            : isBusy
+                              ? "预约下轮"
+                              : "点选"}
+                      </span>
+                    )}
+                  </div>
+                </button>
+              );
+            })}
           </div>
         </div>
       </div>
 
-      {/* Right side: Fixed Agent Analysis Panel (35% width) */}
-      <div className="w-[35%] h-full overflow-y-auto custom-scrollbar rounded-2xl border border-slate-800 bg-[#111827] shadow-lg">
+      {/* Right side: Fixed Agent Analysis Panel (40% width) */}
+      <div className="w-[40%] h-full overflow-hidden rounded-2xl border border-slate-800 bg-[#111827] shadow-lg">
         <AgentAnalysisPanel
           ref={agentPanelRef}
           activeTab={activeTab}
@@ -1160,6 +1212,7 @@ export const AiAnalysisWorkspacePad: React.FC<AiAnalysisWorkspacePadProps> = ({ 
           activeRecordingTask={activeRecordingTask}
           onStartRecordingTask={handleStartRecordingTask}
           onStopRecordingTask={handleStopRecordingTask}
+          onReset={resetAnalysisState}
           onStartAnalysis={handleManualStart}
           captures={currentCaptures}
           videos={currentVideos}
@@ -1172,6 +1225,9 @@ export const AiAnalysisWorkspacePad: React.FC<AiAnalysisWorkspacePadProps> = ({ 
           onSimulationComplete={handleSimulationComplete}
           history={history}
           onRestoreHistory={handleRestoreHistory}
+          hideHistoryButton={true}
+          historyOpenTrigger={historyOpenTrigger}
+          onAddLocalImage={handleAddLocalImageFromPanel}
         />
       </div>
     </div>

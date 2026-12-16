@@ -104,7 +104,7 @@ export interface AnalysisTemplate {
   id: string;
   name: string;
   description: string;
-  type: "image" | "audio";
+  type: "image" | "video" | "audio" | "multimodal";
   agentId: string;
   skillIds: string[];
   sampleLibraryId?: string;

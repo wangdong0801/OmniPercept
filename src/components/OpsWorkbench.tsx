@@ -27,7 +27,11 @@ import {
   Volume2,
   Wrench,
   Workflow,
-  Upload
+  Upload,
+  Download,
+  FileJson,
+  AlertCircle,
+  GripVertical
 } from "lucide-react";
 import {
   AgentConfig,
@@ -72,6 +76,587 @@ export const OpsWorkbench: React.FC<OpsWorkbenchProps> = ({ onConfigChanged }) =
     id: "",
     name: "",
   });
+
+  // Upload / Import Template Modal state
+  const [showImportModal, setShowImportModal] = useState<boolean>(false);
+  const [draggingTemplateId, setDraggingTemplateId] = useState<string | null>(null);
+  const [dragPointerPos, setDragPointerPos] = useState<{ x: number; y: number } | null>(null);
+  const draggingTemplateIdRef = useRef<string | null>(null);
+  const templatesOrderRef = useRef<AnalysisTemplate[]>(configs.templates);
+
+  useEffect(() => {
+    templatesOrderRef.current = configs.templates;
+  }, [configs.templates]);
+
+  const commitTemplateOrder = (nextTemplates: AnalysisTemplate[], toastMsg?: string) => {
+    localStorage.setItem("ultron_templates_custom_order", "true");
+    saveTemplates(nextTemplates);
+    setConfigs(prev => ({ ...prev, templates: nextTemplates }));
+    onConfigChanged();
+    if (toastMsg) triggerNotification(toastMsg);
+  };
+
+  // Pointer-based touch & mouse drag-and-drop reordering (works natively on Android Pad WebView)
+  const handleStartTemplateDrag = (e: React.PointerEvent, templateId: string) => {
+    e.preventDefault();
+    e.stopPropagation();
+    draggingTemplateIdRef.current = templateId;
+    setDraggingTemplateId(templateId);
+    setDragPointerPos({ x: e.clientX, y: e.clientY });
+
+    let hasMoved = false;
+
+    const handlePointerMove = (moveEvent: PointerEvent) => {
+      const activeId = draggingTemplateIdRef.current;
+      if (!activeId) return;
+      setDragPointerPos({ x: moveEvent.clientX, y: moveEvent.clientY });
+
+      const elements = document.elementsFromPoint(moveEvent.clientX, moveEvent.clientY);
+      const targetCard = elements.find(
+        (el) => el instanceof HTMLElement && el.dataset.templateCardId
+      ) as HTMLElement | undefined;
+
+      const targetId = targetCard?.dataset.templateCardId;
+      if (!targetId || targetId === activeId) return;
+
+      const currentList = [...templatesOrderRef.current];
+      const fromIdx = currentList.findIndex(t => t.id === activeId);
+      const toIdx = currentList.findIndex(t => t.id === targetId);
+      if (fromIdx === -1 || toIdx === -1 || fromIdx === toIdx) return;
+
+      const [moved] = currentList.splice(fromIdx, 1);
+      currentList.splice(toIdx, 0, moved);
+      hasMoved = true;
+      templatesOrderRef.current = currentList;
+      setConfigs(prev => ({ ...prev, templates: currentList }));
+    };
+
+    const handlePointerUp = () => {
+      window.removeEventListener("pointermove", handlePointerMove);
+      window.removeEventListener("pointerup", handlePointerUp);
+      window.removeEventListener("pointercancel", handlePointerUp);
+
+      const finalId = draggingTemplateIdRef.current;
+      draggingTemplateIdRef.current = null;
+      setDraggingTemplateId(null);
+      setDragPointerPos(null);
+
+      if (hasMoved && finalId) {
+        const finalList = templatesOrderRef.current;
+        const finalIdx = finalList.findIndex(t => t.id === finalId);
+        const movedItem = finalList[finalIdx];
+        commitTemplateOrder(
+          finalList,
+          movedItem ? `已将「${movedItem.name}」调整至第 ${finalIdx + 1} 位` : "已更新模板顺序"
+        );
+      }
+    };
+
+    window.addEventListener("pointermove", handlePointerMove, { passive: true });
+    window.addEventListener("pointerup", handlePointerUp);
+    window.addEventListener("pointercancel", handlePointerUp);
+  };
+  const [importError, setImportError] = useState<string | null>(null);
+  const [importFileName, setImportFileName] = useState<string>("");
+  const [parsedImportBundle, setParsedImportBundle] = useState<{
+    templates: AnalysisTemplate[];
+    agents: AgentConfig[];
+    skills: SkillConfig[];
+    samples: SampleLibrary[];
+  } | null>(null);
+  const templateFileInputRef = useRef<HTMLInputElement>(null);
+
+  // Strict Upload / Import Modal state for Supporting Assets (libraries / agents / skills)
+  const [assetImportType, setAssetImportType] = useState<"libraries" | "agents" | "skills" | null>(null);
+  const [assetImportError, setAssetImportError] = useState<string | null>(null);
+  const [assetImportFileName, setAssetImportFileName] = useState<string>("");
+  const [parsedAssetItems, setParsedAssetItems] = useState<any[] | null>(null);
+  const assetFileInputRef = useRef<HTMLInputElement>(null);
+
+  const openAssetImportModal = (type: "libraries" | "agents" | "skills") => {
+    setAssetImportType(type);
+    setAssetImportError(null);
+    setAssetImportFileName("");
+    setParsedAssetItems(null);
+  };
+
+  const handleDownloadAssetExample = (type: "libraries" | "agents" | "skills") => {
+    let payload: any;
+    let fileName: string;
+
+    if (type === "libraries") {
+      fileName = "sample-library-example.json";
+      payload = {
+        schemaVersion: "1.0",
+        assetType: "sampleLibrary",
+        data: {
+          id: "lib-custom-example",
+          name: "安全帽标准对照样本库",
+          description: "包含规范佩戴与未佩戴安全帽的现场视觉基准样本",
+          type: "image",
+          samples: [
+            {
+              id: "sample-item-001",
+              name: "规范佩戴安全帽基准图",
+              type: "image",
+              description: "作业人员正确佩戴黄色安全帽并系紧下颌带",
+              data: ""
+            }
+          ]
+        }
+      };
+    } else if (type === "agents") {
+      fileName = "agent-example.json";
+      payload = {
+        schemaVersion: "1.0",
+        assetType: "agent",
+        data: {
+          id: "agent-custom-example",
+          name: "现场安全巡检专家 Agent",
+          model: "qwen3.7-plus",
+          systemInstruction: "你是一个专业的工业现场视觉巡检专家，请客观识别画面中的设备状态、安全防护佩戴合规性与潜在隐患，并给出结构化结论。",
+          temperature: 0.1
+        }
+      };
+    } else {
+      fileName = "skill-example.json";
+      payload = {
+        schemaVersion: "1.0",
+        assetType: "skill",
+        data: {
+          id: "skill-custom-example",
+          name: "设备表计读数校验算子",
+          type: "image",
+          description: "精准定位压力表/数显表表盘并校验读数是否处于安全阈值内",
+          customRules: "1. 定位表盘区域并提取清晰数值；\n2. 核对指针或数字是否越限；\n3. 模糊遮挡时明确标注无法确认。"
+        }
+      };
+    }
+
+    const blob = new Blob([JSON.stringify(payload, null, 2)], { type: "application/json;charset=utf-8" });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = fileName;
+    document.body.appendChild(a);
+    a.click();
+    document.body.removeChild(a);
+    URL.revokeObjectURL(url);
+  };
+
+  // Strict schema validator for SampleLibrary, AgentConfig, and SkillConfig JSON files
+  const handleAssetFileSelected = (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file || !assetImportType) return;
+    setAssetImportError(null);
+    setAssetImportFileName(file.name);
+
+    const expectedAssetType =
+      assetImportType === "libraries"
+        ? "sampleLibrary"
+        : assetImportType === "agents"
+          ? "agent"
+          : "skill";
+
+    const reader = new FileReader();
+    reader.onload = () => {
+      try {
+        const raw = JSON.parse(String(reader.result || ""));
+        if (!raw || typeof raw !== "object") {
+          throw new Error("文件内容必须是有效的 JSON 对象或数组");
+        }
+
+        // Strict envelope check if assetType is provided
+        let list: any[] = [];
+        if (Array.isArray(raw)) {
+          list = raw;
+        } else {
+          if (raw.assetType !== undefined && raw.assetType !== expectedAssetType) {
+            throw new Error(`文件类型不匹配：当前页面要求 assetType 为 "${expectedAssetType}"，但文件为 "${raw.assetType}"`);
+          }
+          if (raw.data !== undefined) {
+            list = Array.isArray(raw.data) ? raw.data : [raw.data];
+          } else {
+            list = [raw];
+          }
+        }
+
+        if (list.length === 0) {
+          throw new Error("文件中未包含任何有效数据项");
+        }
+
+        const validated: any[] = [];
+        const VALID_MEDIA_TYPES = ["image", "audio", "both"];
+
+        list.forEach((item, idx) => {
+          const prefix = `第 ${idx + 1} 项`;
+          if (!item || typeof item !== "object" || Array.isArray(item)) {
+            throw new Error(`${prefix}必须是 JSON 对象`);
+          }
+          if (typeof item.name !== "string" || !item.name.trim()) {
+            throw new Error(`${prefix}缺少必填字段 "name"（非空字符串）`);
+          }
+
+          if (assetImportType === "libraries") {
+            if (typeof item.description !== "string" || !item.description.trim()) {
+              throw new Error(`${prefix}缺少必填字段 "description"（非空字符串）`);
+            }
+            if (!VALID_MEDIA_TYPES.includes(item.type)) {
+              throw new Error(`${prefix}字段 "type" 必须为 "image"、"audio" 或 "both"`);
+            }
+            if (!Array.isArray(item.samples)) {
+              throw new Error(`${prefix}缺少必填字段 "samples"（必须为数组，可为空数组 []）`);
+            }
+            const normalizedSamples: SampleItem[] = item.samples.map((s: any, sIdx: number) => {
+              if (!s || typeof s !== "object") {
+                throw new Error(`${prefix}的 samples[${sIdx}] 必须是对象`);
+              }
+              if (typeof s.name !== "string" || !s.name.trim()) {
+                throw new Error(`${prefix}的 samples[${sIdx}] 缺少必填字段 "name"`);
+              }
+              if (typeof s.description !== "string" || !s.description.trim()) {
+                throw new Error(`${prefix}的 samples[${sIdx}] 缺少必填字段 "description"`);
+              }
+              if (!VALID_MEDIA_TYPES.includes(s.type)) {
+                throw new Error(`${prefix}的 samples[${sIdx}] 字段 "type" 必须为 "image"、"audio" 或 "both"`);
+              }
+              return {
+                id: typeof s.id === "string" && s.id.trim() ? s.id.trim() : `sample-${Date.now()}-${idx}-${sIdx}`,
+                name: s.name.trim(),
+                type: s.type,
+                description: s.description.trim(),
+                ...(typeof s.data === "string" ? { data: s.data } : {}),
+                ...(typeof s.audioData === "string" ? { audioData: s.audioData } : {}),
+              };
+            });
+
+            validated.push({
+              id: typeof item.id === "string" && item.id.trim() ? item.id.trim() : `lib-import-${Date.now()}-${idx}`,
+              name: item.name.trim(),
+              description: item.description.trim(),
+              type: item.type,
+              samples: normalizedSamples,
+            } as SampleLibrary);
+          } else if (assetImportType === "agents") {
+            if (typeof item.model !== "string" || !item.model.trim()) {
+              throw new Error(`${prefix}缺少必填字段 "model"（非空字符串，如 "qwen3.7-plus"）`);
+            }
+            if (typeof item.systemInstruction !== "string" || !item.systemInstruction.trim()) {
+              throw new Error(`${prefix}缺少必填字段 "systemInstruction"（非空系统提示词字符串）`);
+            }
+            if (typeof item.temperature !== "number" || Number.isNaN(item.temperature) || item.temperature < 0 || item.temperature > 2) {
+              throw new Error(`${prefix}字段 "temperature" 必须是 0 ~ 2 之间的数字`);
+            }
+            validated.push({
+              id: typeof item.id === "string" && item.id.trim() ? item.id.trim() : `agent-import-${Date.now()}-${idx}`,
+              name: item.name.trim(),
+              model: item.model.trim(),
+              systemInstruction: item.systemInstruction.trim(),
+              temperature: item.temperature,
+            } as AgentConfig);
+          } else {
+            if (!VALID_MEDIA_TYPES.includes(item.type)) {
+              throw new Error(`${prefix}字段 "type" 必须为 "image"、"audio" 或 "both"`);
+            }
+            if (typeof item.description !== "string" || !item.description.trim()) {
+              throw new Error(`${prefix}缺少必填字段 "description"（非空字符串）`);
+            }
+            if (typeof item.customRules !== "string" || !item.customRules.trim()) {
+              throw new Error(`${prefix}缺少必填字段 "customRules"（非空规则指令字符串）`);
+            }
+            validated.push({
+              id: typeof item.id === "string" && item.id.trim() ? item.id.trim() : `skill-import-${Date.now()}-${idx}`,
+              name: item.name.trim(),
+              type: item.type,
+              description: item.description.trim(),
+              customRules: item.customRules.trim(),
+            } as SkillConfig);
+          }
+        });
+
+        setParsedAssetItems(validated);
+      } catch (err: any) {
+        setParsedAssetItems(null);
+        setAssetImportError(err?.message || "JSON 校验失败，请严格按规范格式准备文件");
+      }
+    };
+    reader.onerror = () => {
+      setParsedAssetItems(null);
+      setAssetImportError("文件读取失败，请重试");
+    };
+    reader.readAsText(file, "utf-8");
+    e.target.value = "";
+  };
+
+  const handleConfirmAssetImport = () => {
+    if (!assetImportType || !parsedAssetItems || parsedAssetItems.length === 0) return;
+
+    if (assetImportType === "libraries") {
+      const merged = [...configs.samples];
+      (parsedAssetItems as SampleLibrary[]).forEach((item) => {
+        const idx = merged.findIndex(x => x.id === item.id);
+        if (idx >= 0) merged[idx] = item;
+        else merged.unshift(item);
+      });
+      saveSampleLibraries(merged);
+      setConfigs(prev => ({ ...prev, samples: merged }));
+      triggerNotification(`成功导入并生成 ${parsedAssetItems.length} 个参考样本库！`);
+    } else if (assetImportType === "agents") {
+      const merged = [...configs.agents];
+      (parsedAssetItems as AgentConfig[]).forEach((item) => {
+        const idx = merged.findIndex(x => x.id === item.id);
+        if (idx >= 0) merged[idx] = item;
+        else merged.unshift(item);
+      });
+      saveAgents(merged);
+      setConfigs(prev => ({ ...prev, agents: merged }));
+      triggerNotification(`成功导入并生成 ${parsedAssetItems.length} 个智能 Agent！`);
+    } else {
+      const merged = [...configs.skills];
+      (parsedAssetItems as SkillConfig[]).forEach((item) => {
+        const idx = merged.findIndex(x => x.id === item.id);
+        if (idx >= 0) merged[idx] = item;
+        else merged.unshift(item);
+      });
+      saveSkills(merged);
+      setConfigs(prev => ({ ...prev, skills: merged }));
+      triggerNotification(`成功导入并生成 ${parsedAssetItems.length} 个专业 Skill！`);
+    }
+
+    onConfigChanged();
+    setAssetImportType(null);
+    setParsedAssetItems(null);
+    setAssetImportFileName("");
+    setAssetImportError(null);
+  };
+
+  // Export an existing template (bundled with its linked agent, skills, and sampleLibrary) as JSON
+  const handleExportTemplate = (tmpl: AnalysisTemplate) => {
+    const linkedAgent = configs.agents.find(a => a.id === tmpl.agentId) || null;
+    const linkedSkills = (tmpl.skillIds || [])
+      .map(sid => configs.skills.find(s => s.id === sid))
+      .filter((s): s is SkillConfig => !!s);
+    const linkedSampleLibrary = tmpl.sampleLibraryId
+      ? configs.samples.find(l => l.id === tmpl.sampleLibraryId) || null
+      : null;
+
+    const bundle = {
+      schemaVersion: "1.0",
+      exportedAt: new Date().toISOString(),
+      template: tmpl,
+      ...(linkedAgent ? { agent: linkedAgent } : {}),
+      ...(linkedSkills.length > 0 ? { skills: linkedSkills } : {}),
+      ...(linkedSampleLibrary ? { sampleLibrary: linkedSampleLibrary } : {}),
+    };
+
+    const blob = new Blob([JSON.stringify(bundle, null, 2)], { type: "application/json;charset=utf-8" });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = `${tmpl.id || "template"}.json`;
+    document.body.appendChild(a);
+    a.click();
+    document.body.removeChild(a);
+    URL.revokeObjectURL(url);
+    triggerNotification(`已导出模板「${tmpl.name}」为 JSON 文件`);
+  };
+
+  // Download a standard example template JSON for users to edit and upload
+  const handleDownloadExampleTemplate = () => {
+    const exampleBundle = {
+      schemaVersion: "1.0",
+      template: {
+        id: "custom-template-example",
+        name: "自定义巡检场景示例",
+        description: "分析要点：目标设备状态、异常痕迹与合规性检查",
+        type: "image",
+        agentId: configs.agents[0]?.id || "agent-custom-example",
+        skillIds: configs.skills[0] ? [configs.skills[0].id] : [],
+        sampleLibraryId: configs.samples[0]?.id || "",
+        sampleLoadRule: "all",
+        icon: "Camera",
+        placeholder: "请上传或拍摄现场图像进行智能研判...",
+        defaultPrompt: "请对画面进行结构化分析，指出关键目标状态及潜在异常风险。"
+      },
+      agent: {
+        id: "agent-custom-example",
+        name: "自定义研判专家 Agent",
+        model: "qwen3.7-plus",
+        systemInstruction: "你是一个专业的工业现场视觉巡检专家，请客观准确地输出检测结论与处置建议。",
+        temperature: 0.1
+      },
+      skills: [
+        {
+          id: "skill-custom-example",
+          name: "自定义规则算子",
+          type: "image",
+          description: "按现场标准规范执行逐项核验",
+          customRules: "1. 检查目标区域完整性；\n2. 识别异常状态并给出风险等级。"
+        }
+      ]
+    };
+
+    const blob = new Blob([JSON.stringify(exampleBundle, null, 2)], { type: "application/json;charset=utf-8" });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = "analysis-template-example.json";
+    document.body.appendChild(a);
+    a.click();
+    document.body.removeChild(a);
+    URL.revokeObjectURL(url);
+  };
+
+  // Parse uploaded JSON template file (supports bundle, single AnalysisTemplate, or array of templates)
+  const handleTemplateFileSelected = (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    setImportError(null);
+    setImportFileName(file.name);
+
+    const reader = new FileReader();
+    reader.onload = () => {
+      try {
+        const raw = JSON.parse(String(reader.result || ""));
+        const templates: AnalysisTemplate[] = [];
+        const agents: AgentConfig[] = [];
+        const skills: SkillConfig[] = [];
+        const samples: SampleLibrary[] = [];
+
+        const normalizeTemplate = (item: any, index: number): AnalysisTemplate => {
+          if (!item || typeof item !== "object" || !item.name || typeof item.name !== "string") {
+            throw new Error(`第 ${index + 1} 个模板缺少必填字段 "name"`);
+          }
+          return {
+            id: typeof item.id === "string" && item.id.trim() ? item.id.trim() : `tmpl-import-${Date.now()}-${index}`,
+            name: item.name.trim(),
+            description: typeof item.description === "string" ? item.description : "",
+            type: (["image", "video", "audio", "multimodal"].includes(item.type) ? item.type : "image") as AnalysisTemplate["type"],
+            agentId: typeof item.agentId === "string" ? item.agentId : (configs.agents[0]?.id || ""),
+            skillIds: Array.isArray(item.skillIds) ? item.skillIds.filter((s: any) => typeof s === "string") : [],
+            sampleLibraryId: typeof item.sampleLibraryId === "string" ? item.sampleLibraryId : "",
+            sampleLoadRule: ["all", "top-3", "random-1", "none"].includes(item.sampleLoadRule) ? item.sampleLoadRule : "all",
+            icon: typeof item.icon === "string" && item.icon ? item.icon : "Camera",
+            placeholder: typeof item.placeholder === "string" ? item.placeholder : "请上传或拍摄现场素材...",
+            defaultPrompt: typeof item.defaultPrompt === "string" ? item.defaultPrompt : "",
+            connections: Array.isArray(item.connections)
+              ? item.connections
+              : [
+                  { from: "input", to: "skills" },
+                  { from: "skills", to: "sample" },
+                  { from: "sample", to: "agent" },
+                  { from: "agent", to: "output" }
+                ],
+            ...(Array.isArray(item.nodes) ? { nodes: item.nodes } : {}),
+          };
+        };
+
+        if (Array.isArray(raw)) {
+          raw.forEach((item, idx) => templates.push(normalizeTemplate(item, idx)));
+        } else if (raw && typeof raw === "object") {
+          if (raw.template) {
+            templates.push(normalizeTemplate(raw.template, 0));
+          } else if (Array.isArray(raw.templates)) {
+            raw.templates.forEach((item: any, idx: number) => templates.push(normalizeTemplate(item, idx)));
+          } else if (raw.name) {
+            templates.push(normalizeTemplate(raw, 0));
+          } else {
+            throw new Error('JSON 中未找到 "template"、"templates" 或模板 "name" 字段');
+          }
+
+          if (raw.agent && raw.agent.id && raw.agent.name) agents.push(raw.agent);
+          if (Array.isArray(raw.agents)) {
+            raw.agents.forEach((a: any) => { if (a?.id && a?.name) agents.push(a); });
+          }
+          if (Array.isArray(raw.skills)) {
+            raw.skills.forEach((s: any) => { if (s?.id && s?.name) skills.push(s); });
+          }
+          if (raw.sampleLibrary && raw.sampleLibrary.id && raw.sampleLibrary.name) {
+            samples.push({ ...raw.sampleLibrary, samples: Array.isArray(raw.sampleLibrary.samples) ? raw.sampleLibrary.samples : [] });
+          }
+          if (Array.isArray(raw.samples)) {
+            raw.samples.forEach((l: any) => {
+              if (l?.id && l?.name) samples.push({ ...l, samples: Array.isArray(l.samples) ? l.samples : [] });
+            });
+          }
+        } else {
+          throw new Error("文件内容不是有效的 JSON 对象或数组");
+        }
+
+        if (templates.length === 0) {
+          throw new Error("未解析到任何有效模板");
+        }
+
+        setParsedImportBundle({ templates, agents, skills, samples });
+      } catch (err: any) {
+        setParsedImportBundle(null);
+        setImportError(err?.message || "JSON 格式解析失败，请检查文件格式");
+      }
+    };
+    reader.onerror = () => {
+      setParsedImportBundle(null);
+      setImportError("读取文件失败，请重试");
+    };
+    reader.readAsText(file, "utf-8");
+    // Reset input value so re-selecting the same file triggers onChange
+    e.target.value = "";
+  };
+
+  // Commit imported templates & bundled supporting assets to configStore
+  const handleConfirmImportTemplates = () => {
+    if (!parsedImportBundle) return;
+
+    const mergedAgents = [...configs.agents];
+    parsedImportBundle.agents.forEach((a) => {
+      const idx = mergedAgents.findIndex(x => x.id === a.id);
+      if (idx >= 0) mergedAgents[idx] = a;
+      else mergedAgents.push(a);
+    });
+
+    const mergedSkills = [...configs.skills];
+    parsedImportBundle.skills.forEach((s) => {
+      const idx = mergedSkills.findIndex(x => x.id === s.id);
+      if (idx >= 0) mergedSkills[idx] = s;
+      else mergedSkills.push(s);
+    });
+
+    const mergedSamples = [...configs.samples];
+    parsedImportBundle.samples.forEach((l) => {
+      const idx = mergedSamples.findIndex(x => x.id === l.id);
+      if (idx >= 0) mergedSamples[idx] = l;
+      else mergedSamples.push(l);
+    });
+
+    const mergedTemplates = [...configs.templates];
+    parsedImportBundle.templates.forEach((t) => {
+      const idx = mergedTemplates.findIndex(x => x.id === t.id);
+      if (idx >= 0) {
+        mergedTemplates[idx] = t;
+      } else {
+        mergedTemplates.unshift(t);
+      }
+    });
+
+    saveAgents(mergedAgents);
+    saveSkills(mergedSkills);
+    saveSampleLibraries(mergedSamples);
+    saveTemplates(mergedTemplates);
+
+    setConfigs({
+      agents: mergedAgents,
+      skills: mergedSkills,
+      samples: mergedSamples,
+      templates: mergedTemplates,
+    });
+    onConfigChanged();
+
+    const importedCount = parsedImportBundle.templates.length;
+    setShowImportModal(false);
+    setParsedImportBundle(null);
+    setImportFileName("");
+    setImportError(null);
+    triggerNotification(`成功导入 ${importedCount} 个分析模板，已可直接选用！`);
+  };
 
   // Trigger brief floating success indicator
   const triggerNotification = (msg: string) => {
@@ -834,14 +1419,10 @@ export const OpsWorkbench: React.FC<OpsWorkbenchProps> = ({ onConfigChanged }) =
 
 
   return (
-    <div className="bg-[#0f172a] bg-gradient-to-br from-[#0f172a] via-[#111827] to-[#0f172a] border border-white/5 rounded-[2.5rem] p-8 shadow-[0_0_50px_-12px_rgba(0,0,0,0.5)] relative overflow-hidden animate-fade-in">
-      {/* Background Decorative Glows */}
-      <div className="absolute top-[-10%] left-[-10%] w-[40%] h-[40%] bg-blue-500/5 blur-[120px] pointer-events-none" />
-      <div className="absolute bottom-[-10%] right-[-10%] w-[40%] h-[40%] bg-purple-500/5 blur-[120px] pointer-events-none" />
-
+    <div className="bg-[#0f172a] bg-gradient-to-br from-[#0f172a] via-[#111827] to-[#0f172a] border border-slate-800/80 rounded-2xl p-3.5 shadow-lg relative overflow-hidden animate-fade-in">
       {/* Dynamic Saving Notification toast */}
       {notification && (
-        <div className="fixed top-24 right-8 bg-emerald-500/90 backdrop-blur-md border border-emerald-400/50 text-white font-bold text-xs py-3.5 px-6 rounded-2xl shadow-[0_10px_25px_-5px_rgba(16,185,129,0.3)] z-50 flex items-center gap-2.5 animate-scale-up">
+        <div className="fixed top-16 right-6 bg-emerald-500/95 backdrop-blur-md border border-emerald-400/50 text-white font-bold text-xs py-2.5 px-4 rounded-xl shadow-xl z-50 flex items-center gap-2 animate-scale-up">
           <div className="bg-white/20 p-1 rounded-full">
             <Check className="h-3.5 w-3.5" />
           </div>
@@ -849,203 +1430,294 @@ export const OpsWorkbench: React.FC<OpsWorkbenchProps> = ({ onConfigChanged }) =
         </div>
       )}
 
-      {/* Title section with O&M Dashboard Header */}
-      <div className="flex flex-col md:flex-row md:items-center justify-between gap-6 border-b border-white/5 pb-8 mb-8">
-        <div className="space-y-1">
-          <h2 className="text-2xl font-black text-transparent bg-clip-text bg-gradient-to-r from-white via-slate-200 to-slate-400 flex items-center gap-3 tracking-tight">
-            <div className="p-2 bg-blue-500/10 rounded-2xl border border-blue-500/20">
-              <Settings className="h-6 w-6 text-blue-400 animate-spin-slow" />
-            </div>
-            运维专家工作台
-            <span className="text-xs font-mono text-blue-500/60 bg-blue-500/5 px-2 py-1 rounded-lg border border-blue-500/10 ml-2 font-medium">v2.0 PRO</span>
-          </h2>
-          <p className="text-sm text-slate-400 max-w-2xl leading-relaxed">
-            动态定制研判场景。配置高层智能体，挂载专业算法知识，设置标准样本及加载检索算法，自动拼装为终端分析模板。
-          </p>
-        </div>
-
-        {/* Action button in heading */}
-        <div className="flex items-center gap-3 bg-slate-950/40 backdrop-blur-sm border border-white/5 px-4 py-2.5 rounded-2xl shadow-inner group">
-          <div className="flex flex-col items-end">
-            <span className="text-[10px] text-slate-500 font-bold uppercase tracking-widest">Core Engine</span>
-            <span className="text-xs text-blue-400 font-mono font-bold">Gemini 3.5 Active</span>
-          </div>
-          <div className="relative flex items-center justify-center">
-            <span className="absolute h-3 w-3 rounded-full bg-blue-500 animate-ping opacity-75"></span>
-            <span className="relative h-2.5 w-2.5 rounded-full bg-blue-400 shadow-[0_0_10px_rgba(59,130,246,0.5)]"></span>
-          </div>
-        </div>
-      </div>
-
-      {/* Internal Navigation Subtabs - Dock Style with explicit hierarchy */}
-      <div className="flex flex-col lg:flex-row lg:items-stretch gap-5 mb-8 bg-slate-950/20 border border-white/5 p-4 rounded-[2rem] backdrop-blur-md shadow-inner">
-        {/* Left Side: Primary Business Level */}
-        <div className="flex flex-col gap-2 min-w-[220px] justify-between">
-          <span className="text-[10px] text-blue-400 font-bold uppercase tracking-wider flex items-center gap-2 pl-1.5 select-none">
-            <span className="h-1.5 w-1.5 rounded-full bg-blue-500 shadow-[0_0_8px_rgba(59,130,246,0.5)] animate-pulse" />
-            核心研判场景 (Core Scenarios)
-          </span>
+      {/* Compact Single-Row Pad Toolbar with Clear Hierarchy: Primary Template vs Supporting Assets */}
+      <div className="flex flex-wrap items-center justify-between gap-2.5 mb-3.5 pb-3 border-b border-slate-800/80">
+        <div className="flex flex-wrap items-center gap-2.5 min-w-0">
+          {/* Primary Level: Assembled Analysis Templates */}
           <button
             type="button"
             onClick={() => { setActiveSubTab("templates"); setEditingTemplateId(null); setIsAddingTemplate(false); }}
-            className={`w-full px-5 py-3 text-xs font-black rounded-2xl flex items-center justify-center gap-2.5 transition-all duration-300 cursor-pointer ${activeSubTab === "templates"
-              ? "bg-gradient-to-r from-blue-600 to-blue-500 text-white shadow-[0_8px_24px_-8px_rgba(37,99,235,0.5)] border border-blue-400/20 scale-[1.01]"
-              : "bg-slate-900/40 text-slate-400 hover:text-slate-200 hover:bg-slate-900/80 border border-white/5"
+            className={`px-3.5 py-2 text-xs font-extrabold rounded-xl flex items-center gap-2 transition-all cursor-pointer whitespace-nowrap border ${activeSubTab === "templates"
+              ? "bg-gradient-to-r from-blue-600 to-blue-500 text-white border-blue-400/40 shadow-[0_6px_18px_-6px_rgba(37,99,235,0.65)]"
+              : "bg-blue-950/25 text-blue-300 border-blue-800/40 hover:bg-blue-950/50 hover:text-white"
               }`}
           >
-            <Layers className="h-4 w-4" />
-            分析模板 (Templates)
+            <Layers className="h-3.5 w-3.5" />
+            <span>分析模板</span>
+            <span className={`font-mono text-[10px] px-1.5 py-0.2 rounded-md ${activeSubTab === "templates" ? "bg-white/20 text-white" : "bg-blue-900/50 text-blue-300"}`}>
+              {configs.templates.length}
+            </span>
           </button>
-        </div>
 
-        {/* Visual vertical divider (only visible on large screens) */}
-        <div className="hidden lg:block w-px bg-gradient-to-b from-white/0 via-white/10 to-white/0 shrink-0 self-stretch my-1" />
+          {/* Visual Hierarchy Connector: Templates compose Supporting Assets */}
+          <div className="hidden sm:flex items-center gap-1.5 text-[10px] font-bold text-slate-500 select-none">
+            <span className="h-5 w-px bg-slate-800" />
+            <span className="pl-1 text-slate-400/90">底层支撑资产</span>
+            <ArrowRight className="h-3 w-3 text-slate-600" />
+          </div>
 
-        {/* Right Side: Secondary Supporting Assets & Library Level */}
-        <div className="flex-1 flex flex-col gap-2 justify-between">
-          <span className="text-[10px] text-slate-400 font-bold uppercase tracking-wider flex items-center gap-2 pl-1.5 select-none">
-            <span className="h-1.5 w-1.5 rounded-full bg-slate-400/50" />
-            底层支撑资产库 (Supporting Libraries)
-          </span>
-          <div className="grid grid-cols-1 sm:grid-cols-3 gap-2 bg-slate-950/40 p-1.5 rounded-2xl border border-white/5">
+          {/* Secondary Level: Reusable Building-Block Libraries */}
+          <div className="flex items-center gap-1 bg-slate-950/70 p-1 rounded-xl border border-slate-800/80 overflow-x-auto">
             <button
               type="button"
               onClick={() => { setActiveSubTab("libraries"); setEditingLibraryId(null); setIsAddingLibrary(false); }}
-              className={`px-4 py-3 text-xs font-bold rounded-xl flex items-center justify-center gap-2 transition-all duration-300 cursor-pointer ${activeSubTab === "libraries"
-                ? "bg-slate-800 text-white border border-white/10 shadow-[0_4px_12px_rgba(0,0,0,0.3)] scale-[1.01]"
-                : "text-slate-400 hover:text-slate-200 hover:bg-white/5"
+              className={`px-2.5 py-1.5 text-[11px] font-bold rounded-lg flex items-center gap-1.5 transition-all cursor-pointer whitespace-nowrap ${activeSubTab === "libraries"
+                ? "bg-slate-800 text-emerald-300 border border-emerald-500/30 shadow-sm"
+                : "text-slate-400 hover:text-slate-200 hover:bg-white/5 border border-transparent"
                 }`}
             >
-              <Database className="h-3.5 w-3.5" />
-              参考样本 (Samples)
+              <Database className="h-3 w-3 text-emerald-400/80" />
+              <span>参考样本</span>
+              <span className={`font-mono text-[10px] px-1.5 rounded ${activeSubTab === "libraries" ? "bg-emerald-500/20 text-emerald-300" : "bg-slate-800/90 text-slate-400"}`}>
+                {configs.samples.length}
+              </span>
             </button>
 
             <button
               type="button"
               onClick={() => { setActiveSubTab("agents"); setEditingAgentId(null); setIsAddingAgent(false); }}
-              className={`px-4 py-3 text-xs font-bold rounded-xl flex items-center justify-center gap-2 transition-all duration-300 cursor-pointer ${activeSubTab === "agents"
-                ? "bg-slate-800 text-white border border-white/10 shadow-[0_4px_12px_rgba(0,0,0,0.3)] scale-[1.01]"
-                : "text-slate-400 hover:text-slate-200 hover:bg-white/5"
+              className={`px-2.5 py-1.5 text-[11px] font-bold rounded-lg flex items-center gap-1.5 transition-all cursor-pointer whitespace-nowrap ${activeSubTab === "agents"
+                ? "bg-slate-800 text-purple-300 border border-purple-500/30 shadow-sm"
+                : "text-slate-400 hover:text-slate-200 hover:bg-white/5 border border-transparent"
                 }`}
             >
-              <Bot className="h-3.5 w-3.5" />
-              智能 Agent (Agents)
+              <Bot className="h-3 w-3 text-purple-400/80" />
+              <span>智能 Agent</span>
+              <span className={`font-mono text-[10px] px-1.5 rounded ${activeSubTab === "agents" ? "bg-purple-500/20 text-purple-300" : "bg-slate-800/90 text-slate-400"}`}>
+                {configs.agents.length}
+              </span>
             </button>
 
             <button
               type="button"
               onClick={() => { setActiveSubTab("skills"); setEditingSkillId(null); setIsAddingSkill(false); }}
-              className={`px-4 py-3 text-xs font-bold rounded-xl flex items-center justify-center gap-2 transition-all duration-300 cursor-pointer ${activeSubTab === "skills"
-                ? "bg-slate-800 text-white border border-white/10 shadow-[0_4px_12px_rgba(0,0,0,0.3)] scale-[1.01]"
-                : "text-slate-400 hover:text-slate-200 hover:bg-white/5"
+              className={`px-2.5 py-1.5 text-[11px] font-bold rounded-lg flex items-center gap-1.5 transition-all cursor-pointer whitespace-nowrap ${activeSubTab === "skills"
+                ? "bg-slate-800 text-amber-300 border border-amber-500/30 shadow-sm"
+                : "text-slate-400 hover:text-slate-200 hover:bg-white/5 border border-transparent"
                 }`}
             >
-              <Zap className="h-3.5 w-3.5" />
-              专业 Skill (Skills)
+              <Zap className="h-3 w-3 text-amber-400/80" />
+              <span>专业 Skill</span>
+              <span className={`font-mono text-[10px] px-1.5 rounded ${activeSubTab === "skills" ? "bg-amber-500/20 text-amber-300" : "bg-slate-800/90 text-slate-400"}`}>
+                {configs.skills.length}
+              </span>
             </button>
           </div>
+        </div>
+
+        {/* Context-Aware Primary Action Button */}
+        <div className="flex items-center gap-2 shrink-0">
+          {activeSubTab === "templates" && !editingTemplateId && !isAddingTemplate && (
+            <>
+              <button
+                type="button"
+                onClick={() => {
+                  setImportError(null);
+                  setParsedImportBundle(null);
+                  setImportFileName("");
+                  setShowImportModal(true);
+                }}
+                className="bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-700 text-xs font-bold py-2 px-3 rounded-xl flex items-center gap-1.5 transition-all active:scale-95 cursor-pointer"
+                title="上传 JSON 格式模板文件直接导入使用"
+              >
+                <Upload className="h-3.5 w-3.5 text-blue-400" />
+                上传模板
+              </button>
+              <button
+                type="button"
+                onClick={handleStartAddTemplate}
+                className="bg-blue-600 hover:bg-blue-500 text-white text-xs font-bold py-2 px-3.5 rounded-xl flex items-center gap-1.5 transition-all shadow-md active:scale-95 cursor-pointer"
+              >
+                <PlusCircle className="h-3.5 w-3.5" />
+                新增模板
+              </button>
+            </>
+          )}
+          {activeSubTab === "libraries" && !editingLibraryId && !isAddingLibrary && (
+            <>
+              <button
+                type="button"
+                onClick={() => openAssetImportModal("libraries")}
+                className="bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-700 text-xs font-bold py-2 px-3 rounded-xl flex items-center gap-1.5 transition-all active:scale-95 cursor-pointer"
+                title="上传标准 JSON 文件生成参考样本库"
+              >
+                <Upload className="h-3.5 w-3.5 text-emerald-400" />
+                上传样本库
+              </button>
+              <button
+                type="button"
+                onClick={handleStartAddLibrary}
+                className="bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-bold py-2 px-3.5 rounded-xl flex items-center gap-1.5 transition-all shadow-md active:scale-95 cursor-pointer"
+              >
+                <PlusCircle className="h-3.5 w-3.5" />
+                新增样本库
+              </button>
+            </>
+          )}
+          {activeSubTab === "agents" && !editingAgentId && !isAddingAgent && (
+            <>
+              <button
+                type="button"
+                onClick={() => openAssetImportModal("agents")}
+                className="bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-700 text-xs font-bold py-2 px-3 rounded-xl flex items-center gap-1.5 transition-all active:scale-95 cursor-pointer"
+                title="上传标准 JSON 文件生成智能 Agent"
+              >
+                <Upload className="h-3.5 w-3.5 text-purple-400" />
+                上传 Agent
+              </button>
+              <button
+                type="button"
+                onClick={handleStartAddAgent}
+                className="bg-purple-600 hover:bg-purple-500 text-white text-xs font-bold py-2 px-3.5 rounded-xl flex items-center gap-1.5 transition-all shadow-md active:scale-95 cursor-pointer"
+              >
+                <PlusCircle className="h-3.5 w-3.5" />
+                新增 Agent
+              </button>
+            </>
+          )}
+          {activeSubTab === "skills" && !editingSkillId && !isAddingSkill && (
+            <>
+              <button
+                type="button"
+                onClick={() => openAssetImportModal("skills")}
+                className="bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-700 text-xs font-bold py-2 px-3 rounded-xl flex items-center gap-1.5 transition-all active:scale-95 cursor-pointer"
+                title="上传标准 JSON 文件生成专业 Skill"
+              >
+                <Upload className="h-3.5 w-3.5 text-amber-400" />
+                上传 Skill
+              </button>
+              <button
+                type="button"
+                onClick={handleStartAddSkill}
+                className="bg-amber-600 hover:bg-amber-500 text-white text-xs font-bold py-2 px-3.5 rounded-xl flex items-center gap-1.5 transition-all shadow-md active:scale-95 cursor-pointer"
+              >
+                <PlusCircle className="h-3.5 w-3.5" />
+                新增 Skill
+              </button>
+            </>
+          )}
         </div>
       </div>
 
       {/* SUB-PANEL 1: ANALYSIS TEMPLATE CONFIGURATION */}
       {activeSubTab === "templates" && (
-        <div className="space-y-8 animate-in fade-in slide-in-from-bottom-2 duration-500">
+        <div className="space-y-4 animate-in fade-in duration-300">
           {!editingTemplateId && !isAddingTemplate ? (
-            <div className="space-y-6">
-              <div className="flex items-center justify-between bg-slate-900/40 p-4 rounded-2xl border border-white/5">
-                <div className="flex items-center gap-3">
-                  <div className="h-2 w-2 rounded-full bg-blue-500 shadow-[0_0_8px_rgba(59,130,246,0.5)]"></div>
-                  <div className="text-sm font-bold text-slate-200 tracking-tight">
-                    已封包场景模板 <span className="text-blue-400 ml-1 font-mono">{configs.templates.length}</span>
-                  </div>
-                </div>
-                <button
-                  type="button"
-                  onClick={handleStartAddTemplate}
-                  className="bg-gradient-to-r from-blue-600 to-blue-500 hover:from-blue-500 hover:to-blue-400 text-white text-xs font-black py-2.5 px-5 rounded-xl flex items-center gap-2 transition-all shadow-[0_8px_20px_-6px_rgba(37,99,235,0.5)] hover:shadow-[0_12px_25px_-6px_rgba(37,99,235,0.6)] hover:-translate-y-0.5 active:scale-95 cursor-pointer"
-                >
-                  <PlusCircle className="h-4 w-4" />
-                  定制全新研判模板
-                </button>
-              </div>
-
-              <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-6">
-                {configs.templates.map((tmpl) => {
+            <div>
+              <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-3.5">
+                {configs.templates.map((tmpl, tmplIndex) => {
                   const associatedAgent = configs.agents.find(a => a.id === tmpl.agentId);
                   const linkedSkillsCount = tmpl.skillIds?.length || 0;
                   const linkedLibrary = configs.samples.find(l => l.id === tmpl.sampleLibraryId);
+                  const isDraggingThis = draggingTemplateId === tmpl.id;
 
                   return (
-                    <div
+                    <motion.div
                       key={tmpl.id}
-                      className="group bg-slate-900/40 backdrop-blur-sm border border-white/5 p-5 rounded-[2rem] flex flex-col justify-between hover:border-blue-500/30 hover:bg-slate-900/60 transition-all duration-500 hover:shadow-[0_20px_40px_-15px_rgba(0,0,0,0.6)] hover:-translate-y-1.5 relative overflow-hidden"
+                      layout="position"
+                      transition={{ type: "spring", stiffness: 420, damping: 32 }}
+                      data-template-card-id={tmpl.id}
+                      className={`group bg-slate-900/50 backdrop-blur-sm border p-4 rounded-2xl flex flex-col justify-between hover:border-blue-500/40 hover:bg-slate-900/80 transition-colors duration-200 relative overflow-hidden ${
+                        isDraggingThis
+                          ? "border-dashed border-blue-400/80 bg-blue-950/20 opacity-40 scale-[0.98]"
+                          : "border-slate-800/80"
+                      }`}
                     >
-                      {/* Card Glass Highlight */}
-                      <div className="absolute top-0 left-0 w-full h-1/2 bg-gradient-to-b from-white/5 to-transparent pointer-events-none" />
-
-                      <div className="space-y-4 relative z-10">
-                        <div className="flex items-center justify-between">
-                          <span className={`text-[10px] font-black uppercase tracking-widest px-2.5 py-1 rounded-lg border shadow-sm ${tmpl.type === "image"
-                            ? "bg-emerald-500/10 text-emerald-400 border-emerald-500/20"
-                            : "bg-blue-500/10 text-blue-400 border-blue-500/20"
+                      <div className="space-y-3 relative z-10">
+                        <div className="flex items-center justify-between gap-2">
+                          <span className={`text-[10px] font-bold px-2 py-0.5 rounded-md border ${
+                            tmpl.type === "video"
+                              ? "bg-indigo-500/15 text-indigo-300 border-indigo-500/30"
+                              : tmpl.type === "audio"
+                                ? "bg-sky-500/15 text-sky-300 border-sky-500/30"
+                                : tmpl.type === "multimodal"
+                                  ? "bg-purple-500/15 text-purple-300 border-purple-500/30"
+                                  : "bg-emerald-500/10 text-emerald-400 border-emerald-500/20"
                             }`}>
-                            {tmpl.type === "image" ? "图像识别" : "音频特征"}
+                            {tmpl.type === "video"
+                              ? "视频识别"
+                              : tmpl.type === "audio"
+                                ? "音频识别"
+                                : tmpl.type === "multimodal"
+                                  ? "视频 · 音频识别"
+                                  : "图像识别"}
                           </span>
-                          <span className="text-[10px] text-slate-600 font-mono font-bold tracking-tighter bg-slate-950/50 px-2 py-0.5 rounded-md">#{tmpl.id.slice(-6)}</span>
+
+                          {/* Touch & Mouse Drag Handle */}
+                          <div
+                            onPointerDown={(e) => handleStartTemplateDrag(e, tmpl.id)}
+                            className={`touch-none select-none flex items-center gap-1 px-2 py-1 rounded-lg border text-[10px] font-mono font-bold transition-colors cursor-grab active:cursor-grabbing ${
+                              isDraggingThis
+                                ? "bg-blue-600/30 border-blue-400 text-blue-200"
+                                : "bg-slate-950/70 border-slate-800 text-slate-400 hover:text-slate-200 hover:border-blue-500/40"
+                            }`}
+                            title="按住拖动调整顺序"
+                          >
+                            <GripVertical className="h-3.5 w-3.5 text-slate-500" />
+                            <span>#{tmplIndex + 1}</span>
+                            <span className="font-sans text-[10px] font-medium text-slate-500">拖动</span>
+                          </div>
                         </div>
 
-                        <div className="space-y-1.5">
-                          <h4 className="font-black text-slate-100 text-base tracking-tight group-hover:text-blue-400 transition-colors">{tmpl.name}</h4>
-                          <p className="text-[11px] text-slate-400 line-clamp-2 leading-relaxed font-medium">{tmpl.description}</p>
+                        <div className="space-y-1">
+                          <h4 className="font-bold text-slate-100 text-sm tracking-tight line-clamp-1 group-hover:text-blue-400 transition-colors" title={tmpl.name}>
+                            {tmpl.name}
+                          </h4>
+                          <p className="text-[11px] text-slate-400 line-clamp-2 leading-relaxed">{tmpl.description}</p>
                         </div>
 
-                        {/* Associated Specs Info Box - Elevated Display */}
-                        <div className="bg-slate-950/60 border border-white/5 p-4 rounded-2xl space-y-3 shadow-inner relative overflow-hidden group/info">
-                          <div className="absolute inset-0 bg-blue-500/0 group-hover/info:bg-blue-500/[0.02] transition-colors" />
-                          <div className="flex items-center gap-2.5 text-[11px] text-slate-300 font-bold">
-                            <div className="p-1 bg-purple-500/10 rounded-lg border border-purple-500/20">
-                              <Bot className="h-3.5 w-3.5 text-purple-400 shrink-0" />
-                            </div>
-                            <span className="text-slate-500 font-medium">专家智能体:</span>
-                            <span className="text-slate-200 ml-auto">{associatedAgent?.name || "未绑定"}</span>
+                        {/* Associated Specs Info Box */}
+                        <div className="bg-slate-950/60 border border-slate-800/70 p-3 rounded-xl space-y-2">
+                          <div className="flex items-center gap-2 text-[11px]">
+                            <Bot className="h-3.5 w-3.5 text-purple-400 shrink-0" />
+                            <span className="text-slate-500 whitespace-nowrap shrink-0">智能体:</span>
+                            <span className="text-slate-200 font-semibold ml-auto truncate min-w-0" title={associatedAgent?.name || "未绑定"}>
+                              {associatedAgent?.name || "未绑定"}
+                            </span>
                           </div>
-                          <div className="flex items-center gap-2.5 text-[11px] text-slate-300 font-bold">
-                            <div className="p-1 bg-amber-500/10 rounded-lg border border-amber-500/20">
-                              <Zap className="h-3.5 w-3.5 text-amber-400 shrink-0" />
-                            </div>
-                            <span className="text-slate-500 font-medium">挂载技能:</span>
-                            <span className="text-slate-200 ml-auto">{linkedSkillsCount} 个</span>
+                          <div className="flex items-center gap-2 text-[11px]">
+                            <Zap className="h-3.5 w-3.5 text-amber-400 shrink-0" />
+                            <span className="text-slate-500 whitespace-nowrap shrink-0">挂载技能:</span>
+                            <span className="text-slate-200 font-semibold ml-auto whitespace-nowrap">{linkedSkillsCount} 个</span>
                           </div>
-                          <div className="flex items-center gap-2.5 text-[11px] text-slate-300 font-bold">
-                            <div className="p-1 bg-emerald-500/10 rounded-lg border border-emerald-500/20">
-                              <Database className="h-3.5 w-3.5 text-emerald-400 shrink-0" />
-                            </div>
-                            <span className="text-slate-500 font-medium">参考样本:</span>
-                            <span className="text-slate-200 ml-auto truncate max-w-[100px]">{linkedLibrary?.name || "未绑定"}</span>
+                          <div className="flex items-center gap-2 text-[11px]">
+                            <Database className="h-3.5 w-3.5 text-emerald-400 shrink-0" />
+                            <span className="text-slate-500 whitespace-nowrap shrink-0">参考样本:</span>
+                            <span className="text-slate-200 font-semibold ml-auto truncate min-w-0" title={linkedLibrary?.name || "未绑定"}>
+                              {linkedLibrary?.name || "未绑定"}
+                            </span>
                           </div>
                         </div>
                       </div>
 
                       {/* Controls footer */}
-                      <div className="flex items-center justify-between pt-4 mt-4 border-t border-white/5 relative z-10">
+                      <div className="flex items-center justify-between pt-3 mt-3 border-t border-slate-800/70 relative z-10 gap-2">
                         <button
                           type="button"
                           onClick={() => handleDeleteTemplate(tmpl.id)}
-                          className="p-2 bg-slate-950 hover:bg-red-500/10 border border-white/5 hover:border-red-500/30 text-slate-500 hover:text-red-400 rounded-xl transition-all cursor-pointer"
+                          className="p-2 bg-slate-950 hover:bg-red-500/15 border border-slate-800 hover:border-red-500/30 text-slate-400 hover:text-red-400 rounded-xl transition-all cursor-pointer active:scale-95"
                           title="删除模板"
                         >
                           <Trash2 className="h-4 w-4" />
                         </button>
                         <button
                           type="button"
+                          onClick={() => handleExportTemplate(tmpl)}
+                          className="p-2 bg-slate-950 hover:bg-blue-500/15 border border-slate-800 hover:border-blue-500/30 text-slate-400 hover:text-blue-400 rounded-xl transition-all cursor-pointer active:scale-95"
+                          title="导出为 JSON 模板文件"
+                        >
+                          <Download className="h-4 w-4" />
+                        </button>
+                        <button
+                          type="button"
                           onClick={() => handleStartEditTemplate(tmpl)}
-                          className="flex-1 ml-3 py-2 bg-blue-500/5 hover:bg-blue-500 text-blue-400 hover:text-white border border-blue-500/20 hover:border-blue-400 rounded-xl transition-all duration-300 cursor-pointer text-xs font-black flex items-center justify-center gap-2 shadow-sm"
+                          className="flex-1 py-2 bg-blue-500/10 hover:bg-blue-600 text-blue-400 hover:text-white border border-blue-500/25 hover:border-blue-500 rounded-xl transition-all cursor-pointer text-xs font-bold flex items-center justify-center gap-1.5 active:scale-[0.98]"
                         >
                           <Edit3 className="h-3.5 w-3.5" />
                           参数装调
                         </button>
                       </div>
-                    </div>
+                    </motion.div>
                   );
                 })}
               </div>
@@ -1246,10 +1918,10 @@ export const OpsWorkbench: React.FC<OpsWorkbenchProps> = ({ onConfigChanged }) =
                       <div className="space-y-3 pt-4 border-t border-white/5">
                         <div className="text-[10px] font-black text-slate-500 uppercase tracking-widest flex items-center gap-2">
                           <Zap className="h-4 w-4 text-amber-400" />
-                          认知分析技能 ({configs.skills.filter(s => s.type === templateForm.type).length})
+                          认知分析技能 ({configs.skills.filter(s => templateForm.type === "multimodal" || s.type === "both" || s.type === templateForm.type || (templateForm.type === "video" && s.type === "image")).length})
                         </div>
                         <div className="grid grid-cols-1 gap-3">
-                          {configs.skills.filter(s => s.type === templateForm.type).map(skill => {
+                          {configs.skills.filter(s => templateForm.type === "multimodal" || s.type === "both" || s.type === templateForm.type || (templateForm.type === "video" && s.type === "image")).map(skill => {
                             const isMounted = (templateForm.skillIds || []).includes(skill.id);
                             return (
                               <div
@@ -1291,10 +1963,10 @@ export const OpsWorkbench: React.FC<OpsWorkbenchProps> = ({ onConfigChanged }) =
                       <div className="space-y-3 pt-4 border-t border-white/5">
                         <div className="text-[10px] font-black text-slate-500 uppercase tracking-widest flex items-center gap-2">
                           <Database className="h-4 w-4 text-emerald-400" />
-                          标准样本库 ({configs.samples.filter(s => s.type === "both" || s.type === templateForm.type).length})
+                          标准样本库 ({configs.samples.filter(s => templateForm.type === "multimodal" || s.type === "both" || s.type === templateForm.type || (templateForm.type === "video" && s.type === "image")).length})
                         </div>
                         <div className="grid grid-cols-1 gap-3">
-                          {configs.samples.filter(s => s.type === "both" || s.type === templateForm.type).map(lib => {
+                          {configs.samples.filter(s => templateForm.type === "multimodal" || s.type === "both" || s.type === templateForm.type || (templateForm.type === "video" && s.type === "image")).map(lib => {
                             const isCurrent = templateForm.sampleLibraryId === lib.id;
                             return (
                               <div
@@ -1659,35 +2331,28 @@ export const OpsWorkbench: React.FC<OpsWorkbenchProps> = ({ onConfigChanged }) =
                               {node.type === "input" && (
                                 <div className="space-y-1.5">
                                   <span className="text-[10px] text-slate-400">研判媒介类型:</span>
-                                  <div className="flex gap-2">
-                                    <button
-                                      type="button"
-                                      onClick={() => {
-                                        setTemplateForm(prev => ({ ...prev, type: "image", skillIds: [], sampleLibraryId: "" }));
-                                        triggerNotification("媒介已切换为【图像分析】，对应要素已被重置。");
-                                      }}
-                                      className={`flex-1 py-1 px-1.5 rounded-lg border text-[10px] font-bold flex items-center justify-center gap-1 transition-all ${templateForm.type === "image"
-                                        ? "bg-cyan-950/40 border-cyan-800 text-cyan-400"
-                                        : "bg-slate-950 border-slate-900 text-slate-500 hover:text-slate-300"
-                                        }`}
-                                    >
-                                      <Camera className="h-3.5 w-3.5" />
-                                      图像分析
-                                    </button>
-                                    <button
-                                      type="button"
-                                      onClick={() => {
-                                        setTemplateForm(prev => ({ ...prev, type: "audio", skillIds: [], sampleLibraryId: "" }));
-                                        triggerNotification("媒介已切换为【音频声学】，对应要素已被重置。");
-                                      }}
-                                      className={`flex-1 py-1 px-1.5 rounded-lg border text-[10px] font-bold flex items-center justify-center gap-1 transition-all ${templateForm.type === "audio"
-                                        ? "bg-cyan-950/40 border-cyan-800 text-cyan-400"
-                                        : "bg-slate-950 border-slate-900 text-slate-500 hover:text-slate-300"
-                                        }`}
-                                    >
-                                      <Mic className="h-3.5 w-3.5" />
-                                      音频声学
-                                    </button>
+                                  <div className="grid grid-cols-2 gap-1.5">
+                                    {([
+                                      { id: "image", label: "图像识别" },
+                                      { id: "video", label: "视频识别" },
+                                      { id: "audio", label: "音频识别" },
+                                      { id: "multimodal", label: "视频·音频" },
+                                    ] as const).map((opt) => (
+                                      <button
+                                        key={opt.id}
+                                        type="button"
+                                        onClick={() => {
+                                          setTemplateForm(prev => ({ ...prev, type: opt.id }));
+                                          triggerNotification(`媒介已切换为【${opt.label}】`);
+                                        }}
+                                        className={`py-1 px-1.5 rounded-lg border text-[10px] font-bold flex items-center justify-center transition-all cursor-pointer ${templateForm.type === opt.id
+                                          ? "bg-cyan-950/40 border-cyan-700 text-cyan-300"
+                                          : "bg-slate-950 border-slate-900 text-slate-500 hover:text-slate-300"
+                                          }`}
+                                      >
+                                        {opt.label}
+                                      </button>
+                                    ))}
                                   </div>
                                 </div>
                               )}
@@ -2240,33 +2905,10 @@ export const OpsWorkbench: React.FC<OpsWorkbenchProps> = ({ onConfigChanged }) =
 
       {/* SUB-PANEL 2: SAMPLE LIBRARY MAINTENANCE */}
       {activeSubTab === "libraries" && (
-        <div className="space-y-8 animate-in fade-in slide-in-from-bottom-2 duration-500">
+        <div className="space-y-4 animate-in fade-in duration-300">
           {!editingLibraryId && !isAddingLibrary ? (
-            <div className="space-y-6">
-              <div className="flex items-center justify-between bg-gradient-to-r from-emerald-500/10 to-transparent p-5 rounded-[2rem] border border-white/5 backdrop-blur-md shadow-xl relative overflow-hidden group/header">
-                <div className="absolute top-0 left-0 w-1 h-full bg-emerald-500/50 shadow-[0_0_15px_rgba(16,185,129,0.5)]" />
-                <div className="flex items-center gap-4">
-                  <div className="p-3 rounded-2xl bg-emerald-500/20 border border-emerald-500/30 group-hover/header:rotate-12 transition-transform duration-500">
-                    <Database className="h-5 w-5 text-emerald-400" />
-                  </div>
-                  <div>
-                    <div className="text-sm font-black text-slate-100 tracking-tight uppercase">
-                      标准分析及诊断参考样本库 <span className="text-emerald-400 font-mono ml-2">[{configs.samples.length}]</span>
-                    </div>
-                    <p className="text-[10px] text-slate-500 font-medium mt-0.5 tracking-wide">维护用于大模型对比推理的专业领域视觉/音频基准数据集</p>
-                  </div>
-                </div>
-                <button
-                  type="button"
-                  onClick={handleStartAddLibrary}
-                  className="bg-emerald-500 hover:bg-emerald-400 text-white text-[11px] font-black py-3 px-6 rounded-2xl flex items-center gap-2 transition-all shadow-[0_10px_25px_-8px_rgba(16,185,129,0.6)] hover:shadow-[0_15px_30px_-8px_rgba(16,185,129,0.7)] hover:-translate-y-1 active:scale-95 cursor-pointer"
-                >
-                  <PlusCircle className="h-4 w-4" />
-                  创设新样本库
-                </button>
-              </div>
-
-              <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-5">
+            <div>
+              <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-3.5">
                 {configs.samples.map((lib) => (
                   <div
                     key={lib.id}
@@ -2749,33 +3391,10 @@ export const OpsWorkbench: React.FC<OpsWorkbenchProps> = ({ onConfigChanged }) =
 
       {/* SUB-PANEL 3: AI AGENT CONFIGURATION */}
       {activeSubTab === "agents" && (
-        <div className="space-y-8 animate-in fade-in slide-in-from-bottom-2 duration-500">
+        <div className="space-y-4 animate-in fade-in duration-300">
           {!editingAgentId && !isAddingAgent ? (
-            <div className="space-y-6">
-              <div className="flex items-center justify-between bg-gradient-to-r from-purple-500/10 to-transparent p-5 rounded-[2rem] border border-white/5 backdrop-blur-md shadow-xl relative overflow-hidden group/header">
-                <div className="absolute top-0 left-0 w-1 h-full bg-purple-500/50 shadow-[0_0_15px_rgba(168,85,247,0.5)]" />
-                <div className="flex items-center gap-4">
-                  <div className="p-3 rounded-2xl bg-purple-500/20 border border-purple-500/30 group-hover/header:rotate-12 transition-transform duration-500">
-                    <Bot className="h-5 w-5 text-purple-400" />
-                  </div>
-                  <div>
-                    <div className="text-sm font-black text-slate-100 tracking-tight uppercase">
-                      专家模型智能体核心资产 <span className="text-purple-400 font-mono ml-2">[{configs.agents.length}]</span>
-                    </div>
-                    <p className="text-[10px] text-slate-500 font-medium mt-0.5 tracking-wide">配置具备特定业务逻辑认知与推理能力的 AI Agent 实例</p>
-                  </div>
-                </div>
-                <button
-                  type="button"
-                  onClick={handleStartAddAgent}
-                  className="bg-purple-600 hover:bg-purple-500 text-white text-[11px] font-black py-3 px-6 rounded-2xl flex items-center gap-2 transition-all shadow-[0_10px_25px_-8px_rgba(168,85,247,0.6)] hover:shadow-[0_15px_30px_-8px_rgba(168,85,247,0.7)] hover:-translate-y-1 active:scale-95 cursor-pointer"
-                >
-                  <PlusCircle className="h-4 w-4" />
-                  创建新智能体 (Agent)
-                </button>
-              </div>
-
-              <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-5">
+            <div>
+              <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-3.5">
                 {configs.agents.map((agent) => (
                   <div
                     key={agent.id}
@@ -2965,33 +3584,10 @@ export const OpsWorkbench: React.FC<OpsWorkbenchProps> = ({ onConfigChanged }) =
 
       {/* SUB-PANEL 4: SPECIALIZED SKILLS MAINTENANCE */}
       {activeSubTab === "skills" && (
-        <div className="space-y-8 animate-in fade-in slide-in-from-bottom-2 duration-500">
+        <div className="space-y-4 animate-in fade-in duration-300">
           {!editingSkillId && !isAddingSkill ? (
-            <div className="space-y-6">
-              <div className="flex items-center justify-between bg-gradient-to-r from-amber-500/10 to-transparent p-5 rounded-[2rem] border border-white/5 backdrop-blur-md shadow-xl relative overflow-hidden group/header">
-                <div className="absolute top-0 left-0 w-1 h-full bg-amber-500/50 shadow-[0_0_15px_rgba(245,158,11,0.5)]" />
-                <div className="flex items-center gap-4">
-                  <div className="p-3 rounded-2xl bg-amber-500/20 border border-amber-500/30 group-hover/header:rotate-12 transition-transform duration-500">
-                    <Zap className="h-5 w-5 text-amber-400" />
-                  </div>
-                  <div>
-                    <div className="text-sm font-black text-slate-100 tracking-tight uppercase">
-                      专业领域注入技能与微指令库 <span className="text-amber-400 font-mono ml-2">[{configs.skills.length}]</span>
-                    </div>
-                    <p className="text-[10px] text-slate-500 font-medium mt-0.5 tracking-wide">定制用于增强大模型在特定垂直领域执行精度与合规性的指令集</p>
-                  </div>
-                </div>
-                <button
-                  type="button"
-                  onClick={handleStartAddSkill}
-                  className="bg-amber-500 hover:bg-amber-400 text-white text-[11px] font-black py-3 px-6 rounded-2xl flex items-center gap-2 transition-all shadow-[0_10px_25px_-8px_rgba(245,158,11,0.6)] hover:shadow-[0_15px_30px_-8px_rgba(245,158,11,0.7)] hover:-translate-y-1 active:scale-95 cursor-pointer"
-                >
-                  <PlusCircle className="h-4 w-4" />
-                  定制业务 Skill 技能
-                </button>
-              </div>
-
-              <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-5">
+            <div>
+              <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-3.5">
                 {configs.skills.map((skill) => (
                   <div
                     key={skill.id}
@@ -3303,6 +3899,345 @@ export const OpsWorkbench: React.FC<OpsWorkbenchProps> = ({ onConfigChanged }) =
           </div>
         )}
       </AnimatePresence>
+
+      {/* Upload / Import Template JSON Modal */}
+      <AnimatePresence>
+        {showImportModal && (
+          <div className="fixed inset-0 z-[150] flex items-center justify-center p-4">
+            <motion.div
+              initial={{ opacity: 0 }}
+              animate={{ opacity: 1 }}
+              exit={{ opacity: 0 }}
+              onClick={() => setShowImportModal(false)}
+              className="absolute inset-0 bg-slate-950/80 backdrop-blur-sm"
+            />
+            <motion.div
+              initial={{ opacity: 0, scale: 0.96, y: 12 }}
+              animate={{ opacity: 1, scale: 1, y: 0 }}
+              exit={{ opacity: 0, scale: 0.96, y: 12 }}
+              className="relative w-full max-w-lg rounded-2xl border border-slate-700/80 bg-[#0f172a] shadow-2xl overflow-hidden z-10"
+            >
+              {/* Header */}
+              <div className="flex items-center justify-between border-b border-slate-800 px-5 py-3.5 bg-slate-900/60">
+                <div className="flex items-center gap-2.5">
+                  <div className="p-1.5 rounded-lg bg-blue-500/15 border border-blue-500/30">
+                    <FileJson className="h-4 w-4 text-blue-400" />
+                  </div>
+                  <div>
+                    <h3 className="text-sm font-bold text-slate-100">上传导入分析模板</h3>
+                    <p className="text-[10px] text-slate-400">支持标准模板包（含智能体/技能/样本库）或纯模板 JSON</p>
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setShowImportModal(false)}
+                  className="text-slate-400 hover:text-white p-1.5 hover:bg-slate-800 rounded-lg transition-colors cursor-pointer"
+                >
+                  <X className="h-4 w-4" />
+                </button>
+              </div>
+
+              {/* Body */}
+              <div className="p-5 space-y-4">
+                <input
+                  ref={templateFileInputRef}
+                  type="file"
+                  accept=".json,application/json"
+                  onChange={handleTemplateFileSelected}
+                  className="hidden"
+                />
+
+                {/* File Drop / Select Zone */}
+                <button
+                  type="button"
+                  onClick={() => templateFileInputRef.current?.click()}
+                  className="w-full rounded-2xl border-2 border-dashed border-slate-700 hover:border-blue-500/70 bg-slate-950/50 hover:bg-blue-950/15 p-5 transition-all flex flex-col items-center justify-center gap-2 cursor-pointer"
+                >
+                  <div className="h-10 w-10 rounded-xl bg-blue-500/10 border border-blue-500/20 flex items-center justify-center text-blue-400">
+                    <Upload className="h-5 w-5" />
+                  </div>
+                  <div className="text-xs font-bold text-slate-200">
+                    {importFileName ? `已选文件：${importFileName}（点击重新选择）` : "点击选择本地 .json 模板文件"}
+                  </div>
+                  <p className="text-[10px] text-slate-500">
+                    支持单个模板、批量模板数组，或由本系统导出的完整模板包
+                  </p>
+                </button>
+
+                {/* Error Message */}
+                {importError && (
+                  <div className="flex items-start gap-2 rounded-xl border border-red-500/30 bg-red-950/30 p-3 text-xs text-red-300">
+                    <AlertCircle className="h-4 w-4 shrink-0 mt-0.5 text-red-400" />
+                    <span>{importError}</span>
+                  </div>
+                )}
+
+                {/* Parsed Preview */}
+                {parsedImportBundle && (
+                  <div className="rounded-xl border border-emerald-500/30 bg-emerald-950/20 p-3.5 space-y-2.5">
+                    <div className="flex items-center justify-between">
+                      <span className="text-xs font-bold text-emerald-300 flex items-center gap-1.5">
+                        <Check className="h-3.5 w-3.5" />
+                        校验通过，待导入内容：
+                      </span>
+                      <span className="text-[10px] font-mono text-emerald-400/90">
+                        模板 {parsedImportBundle.templates.length} · Agent {parsedImportBundle.agents.length} · Skill {parsedImportBundle.skills.length} · 样本库 {parsedImportBundle.samples.length}
+                      </span>
+                    </div>
+                    <div className="max-h-32 overflow-y-auto space-y-1.5 custom-scrollbar">
+                      {parsedImportBundle.templates.map((t) => (
+                        <div
+                          key={t.id}
+                          className="flex items-center justify-between gap-2 rounded-lg bg-slate-950/60 border border-slate-800/80 px-2.5 py-1.5 text-[11px]"
+                        >
+                          <span className="font-bold text-slate-100 truncate">{t.name}</span>
+                          <span className="shrink-0 text-[10px] px-1.5 py-0.5 rounded bg-blue-500/15 text-blue-300 border border-blue-500/20">
+                            {t.type === "video"
+                              ? "视频识别"
+                              : t.type === "audio"
+                                ? "音频识别"
+                                : t.type === "multimodal"
+                                  ? "视频 · 音频识别"
+                                  : "图像识别"}
+                          </span>
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+                )}
+
+                {/* Download Example Format Helper */}
+                <div className="flex items-center justify-between rounded-xl bg-slate-900/70 border border-slate-800 px-3.5 py-2.5">
+                  <span className="text-[11px] text-slate-400">不确定 JSON 格式？可下载标准示例文件参考</span>
+                  <button
+                    type="button"
+                    onClick={handleDownloadExampleTemplate}
+                    className="text-[11px] font-bold text-blue-400 hover:text-blue-300 flex items-center gap-1 cursor-pointer shrink-0"
+                  >
+                    <Download className="h-3.5 w-3.5" />
+                    下载示例 JSON
+                  </button>
+                </div>
+              </div>
+
+              {/* Footer */}
+              <div className="bg-slate-950/50 border-t border-slate-800 px-5 py-3 flex justify-end gap-2.5">
+                <button
+                  type="button"
+                  onClick={() => setShowImportModal(false)}
+                  className="bg-slate-800 hover:bg-slate-700 text-slate-300 text-xs font-bold py-2 px-4 rounded-xl transition-all cursor-pointer"
+                >
+                  取消
+                </button>
+                <button
+                  type="button"
+                  disabled={!parsedImportBundle}
+                  onClick={handleConfirmImportTemplates}
+                  className="bg-blue-600 hover:bg-blue-500 disabled:opacity-40 disabled:cursor-not-allowed text-white text-xs font-bold py-2 px-5 rounded-xl transition-all shadow-md cursor-pointer active:scale-95"
+                >
+                  确认导入并生效
+                </button>
+              </div>
+            </motion.div>
+          </div>
+        )}
+      </AnimatePresence>
+
+      {/* Strict Upload / Import Modal for Supporting Assets (SampleLibrary / Agent / Skill) */}
+      <AnimatePresence>
+        {assetImportType && (
+          <div className="fixed inset-0 z-[150] flex items-center justify-center p-4">
+            <motion.div
+              initial={{ opacity: 0 }}
+              animate={{ opacity: 1 }}
+              exit={{ opacity: 0 }}
+              onClick={() => setAssetImportType(null)}
+              className="absolute inset-0 bg-slate-950/80 backdrop-blur-sm"
+            />
+            <motion.div
+              initial={{ opacity: 0, scale: 0.96, y: 12 }}
+              animate={{ opacity: 1, scale: 1, y: 0 }}
+              exit={{ opacity: 0, scale: 0.96, y: 12 }}
+              className="relative w-full max-w-lg rounded-2xl border border-slate-700/80 bg-[#0f172a] shadow-2xl overflow-hidden z-10"
+            >
+              {/* Header */}
+              <div className="flex items-center justify-between border-b border-slate-800 px-5 py-3.5 bg-slate-900/60">
+                <div className="flex items-center gap-2.5">
+                  <div className={`p-1.5 rounded-lg border ${
+                    assetImportType === "libraries"
+                      ? "bg-emerald-500/15 border-emerald-500/30 text-emerald-400"
+                      : assetImportType === "agents"
+                        ? "bg-purple-500/15 border-purple-500/30 text-purple-400"
+                        : "bg-amber-500/15 border-amber-500/30 text-amber-400"
+                  }`}>
+                    <FileJson className="h-4 w-4" />
+                  </div>
+                  <div>
+                    <h3 className="text-sm font-bold text-slate-100">
+                      {assetImportType === "libraries"
+                        ? "上传生成参考样本库"
+                        : assetImportType === "agents"
+                          ? "上传生成智能 Agent"
+                          : "上传生成专业 Skill"}
+                    </h3>
+                    <p className="text-[10px] text-slate-400">
+                      严格校验字段类型与必填项，校验通过后自动写入底层资产库
+                    </p>
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setAssetImportType(null)}
+                  className="text-slate-400 hover:text-white p-1.5 hover:bg-slate-800 rounded-lg transition-colors cursor-pointer"
+                >
+                  <X className="h-4 w-4" />
+                </button>
+              </div>
+
+              {/* Body */}
+              <div className="p-5 space-y-4">
+                <input
+                  ref={assetFileInputRef}
+                  type="file"
+                  accept=".json,application/json"
+                  onChange={handleAssetFileSelected}
+                  className="hidden"
+                />
+
+                {/* Strict Schema Requirements Banner */}
+                <div className="rounded-xl bg-slate-900/80 border border-slate-800 px-3.5 py-2.5 text-[11px] space-y-1">
+                  <div className="font-bold text-slate-300">必填字段规范（严格校验）：</div>
+                  <div className="font-mono text-[10px] text-slate-400 leading-relaxed">
+                    {assetImportType === "libraries" && (
+                      <>assetType: "sampleLibrary" · 必填：name, description, type ("image"|"audio"|"both"), samples (数组，每项含 name, description, type)</>
+                    )}
+                    {assetImportType === "agents" && (
+                      <>assetType: "agent" · 必填：name, model, systemInstruction, temperature (0~2 数字)</>
+                    )}
+                    {assetImportType === "skills" && (
+                      <>assetType: "skill" · 必填：name, type ("image"|"audio"|"both"), description, customRules</>
+                    )}
+                  </div>
+                </div>
+
+                {/* File Select Zone */}
+                <button
+                  type="button"
+                  onClick={() => assetFileInputRef.current?.click()}
+                  className="w-full rounded-2xl border-2 border-dashed border-slate-700 hover:border-blue-500/70 bg-slate-950/50 hover:bg-blue-950/15 p-5 transition-all flex flex-col items-center justify-center gap-2 cursor-pointer"
+                >
+                  <div className="h-10 w-10 rounded-xl bg-slate-800 border border-slate-700 flex items-center justify-center text-slate-200">
+                    <Upload className="h-5 w-5" />
+                  </div>
+                  <div className="text-xs font-bold text-slate-200">
+                    {assetImportFileName ? `已选文件：${assetImportFileName}（点击重新选择）` : "点击选择本地 .json 配置文件"}
+                  </div>
+                  <p className="text-[10px] text-slate-500">支持单对象或数组批量导入</p>
+                </button>
+
+                {/* Strict Validation Error */}
+                {assetImportError && (
+                  <div className="flex items-start gap-2 rounded-xl border border-red-500/30 bg-red-950/30 p-3 text-xs text-red-300">
+                    <AlertCircle className="h-4 w-4 shrink-0 mt-0.5 text-red-400" />
+                    <span>{assetImportError}</span>
+                  </div>
+                )}
+
+                {/* Validated Preview */}
+                {parsedAssetItems && (
+                  <div className="rounded-xl border border-emerald-500/30 bg-emerald-950/20 p-3.5 space-y-2">
+                    <div className="flex items-center justify-between">
+                      <span className="text-xs font-bold text-emerald-300 flex items-center gap-1.5">
+                        <Check className="h-3.5 w-3.5" />
+                        严格校验通过，共 {parsedAssetItems.length} 项待生成：
+                      </span>
+                    </div>
+                    <div className="max-h-32 overflow-y-auto space-y-1.5 custom-scrollbar">
+                      {parsedAssetItems.map((item) => (
+                        <div
+                          key={item.id}
+                          className="flex items-center justify-between gap-2 rounded-lg bg-slate-950/60 border border-slate-800/80 px-2.5 py-1.5 text-[11px]"
+                        >
+                          <span className="font-bold text-slate-100 truncate">{item.name}</span>
+                          <span className="shrink-0 font-mono text-[10px] text-slate-400">
+                            {assetImportType === "libraries"
+                              ? `${item.type} · ${item.samples.length} 样本`
+                              : assetImportType === "agents"
+                                ? `${item.model} · T=${item.temperature}`
+                                : item.type}
+                          </span>
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+                )}
+
+                {/* Download Example Helper */}
+                <div className="flex items-center justify-between rounded-xl bg-slate-900/70 border border-slate-800 px-3.5 py-2.5">
+                  <span className="text-[11px] text-slate-400">按标准格式编写，避免校验不通过</span>
+                  <button
+                    type="button"
+                    onClick={() => handleDownloadAssetExample(assetImportType)}
+                    className="text-[11px] font-bold text-blue-400 hover:text-blue-300 flex items-center gap-1 cursor-pointer shrink-0"
+                  >
+                    <Download className="h-3.5 w-3.5" />
+                    下载标准示例 JSON
+                  </button>
+                </div>
+              </div>
+
+              {/* Footer */}
+              <div className="bg-slate-950/50 border-t border-slate-800 px-5 py-3 flex justify-end gap-2.5">
+                <button
+                  type="button"
+                  onClick={() => setAssetImportType(null)}
+                  className="bg-slate-800 hover:bg-slate-700 text-slate-300 text-xs font-bold py-2 px-4 rounded-xl transition-all cursor-pointer"
+                >
+                  取消
+                </button>
+                <button
+                  type="button"
+                  disabled={!parsedAssetItems}
+                  onClick={handleConfirmAssetImport}
+                  className="bg-blue-600 hover:bg-blue-500 disabled:opacity-40 disabled:cursor-not-allowed text-white text-xs font-bold py-2 px-5 rounded-xl transition-all shadow-md cursor-pointer active:scale-95"
+                >
+                  确认导入并生成
+                </button>
+              </div>
+            </motion.div>
+          </div>
+        )}
+      </AnimatePresence>
+
+      {/* Floating Lifted Card Ghost (follows finger/cursor smoothly during drag) */}
+      {draggingTemplateId && dragPointerPos && (() => {
+        const draggedTmpl = configs.templates.find(t => t.id === draggingTemplateId);
+        if (!draggedTmpl) return null;
+        return (
+          <div
+            className="fixed z-[200] pointer-events-none w-[260px] rounded-2xl bg-[#111827]/95 border border-blue-400/70 p-3.5 shadow-[0_20px_50px_rgba(37,99,235,0.45)] backdrop-blur-md -translate-x-1/2 -translate-y-1/2 rotate-[1.5deg] scale-105"
+            style={{ left: dragPointerPos.x, top: dragPointerPos.y }}
+          >
+            <div className="flex items-center justify-between gap-2 mb-1.5">
+              <span className="text-[10px] font-bold px-2 py-0.5 rounded-md bg-blue-500/20 text-blue-300 border border-blue-400/30">
+                {draggedTmpl.type === "video"
+                  ? "视频识别"
+                  : draggedTmpl.type === "audio"
+                    ? "音频识别"
+                    : draggedTmpl.type === "multimodal"
+                      ? "视频 · 音频识别"
+                      : "图像识别"}
+              </span>
+              <span className="flex items-center gap-1 text-[10px] font-bold text-blue-300">
+                <GripVertical className="h-3.5 w-3.5" />
+                移动中
+              </span>
+            </div>
+            <div className="text-xs font-bold text-white truncate">{draggedTmpl.name}</div>
+            <p className="text-[10px] text-slate-400 line-clamp-1 mt-0.5">{draggedTmpl.description}</p>
+          </div>
+        );
+      })()}
 
     </div>
   );

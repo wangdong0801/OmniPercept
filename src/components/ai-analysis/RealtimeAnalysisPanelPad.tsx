@@ -814,101 +814,101 @@ export const RealtimeAnalysisPanelPad = React.forwardRef<RealtimeAnalysisPanelPa
           : "text-slate-400";
 
   return (
-    <div className="flex-1 min-h-0 flex flex-col justify-between gap-3 text-xs">
-      {/* Tab switch wrapper - Generous tap target layout */}
-      <div className="flex flex-col gap-2 pb-2 border-b border-slate-800/50 shrink-0">
-        <div className="flex flex-wrap items-center justify-between gap-3 w-full">
-          <div className="flex items-center gap-2 rounded-2xl border border-slate-800 bg-slate-950/60 p-1 flex-1">
-            <motion.button
-              type="button"
-              whileTap={{ scale: 0.95 }}
-              disabled={!!activeRecordingTask}
-              onClick={() => onTabChange("offline")}
-              className={`flex-1 rounded-xl py-2 text-xs font-bold transition-all disabled:opacity-50 flex items-center justify-center gap-1.5 ${
-                activeTab === "offline" ? "bg-blue-600 text-white shadow-md" : "text-slate-400"
-              }`}
-            >
-              <Camera className="h-4 w-4" />
-              离线分析
-            </motion.button>
-            <motion.button
-              type="button"
-              whileTap={{ scale: 0.95 }}
-              disabled={!!activeRecordingTask}
-              onClick={() => onTabChange("realtime")}
-              className={`flex-1 rounded-xl py-2 text-xs font-bold transition-all disabled:opacity-50 flex items-center justify-center gap-1.5 ${
-                activeTab === "realtime" ? "bg-blue-600 text-white shadow-md" : "text-slate-400"
-              }`}
-            >
-              <Radio className="h-4 w-4" />
-              实时分析
-            </motion.button>
-          </div>
+    <div className="flex-1 min-h-0 flex flex-col gap-2 text-xs">
+      {/* Unified Compact Pad Toolbar (matches top header h-8 rounded-lg style) */}
+      <div className="flex items-center justify-between gap-2 pb-2 border-b border-slate-800/60 shrink-0">
+        <div className="flex items-center bg-slate-950/70 p-0.5 rounded-lg border border-slate-800/80 h-8 shrink-0">
+          <button
+            type="button"
+            disabled={!!activeRecordingTask}
+            onClick={() => onTabChange("offline")}
+            className={`h-full px-3 rounded-md text-xs font-semibold transition-all disabled:opacity-50 flex items-center gap-1.5 cursor-pointer ${
+              activeTab === "offline"
+                ? "bg-blue-600 text-white shadow-sm"
+                : "text-slate-400 hover:text-slate-200"
+            }`}
+          >
+            <Camera className="h-3.5 w-3.5" />
+            离线分析
+          </button>
+          <button
+            type="button"
+            disabled={!!activeRecordingTask}
+            onClick={() => onTabChange("realtime")}
+            className={`h-full px-3 rounded-md text-xs font-semibold transition-all disabled:opacity-50 flex items-center gap-1.5 cursor-pointer ${
+              activeTab === "realtime"
+                ? "bg-blue-600 text-white shadow-sm"
+                : "text-slate-400 hover:text-slate-200"
+            }`}
+          >
+            <Radio className="h-3.5 w-3.5" />
+            实时分析
+          </button>
+        </div>
 
-          <div className="flex items-center gap-2 shrink-0">
-            {/* Auto Analysis Toggle Capsule */}
-            <div className="flex items-center gap-2 px-2.5 py-1.5 rounded-2xl border border-slate-800 bg-slate-950/60 min-h-[38px]">
-              {activeRecordingTask && countdown !== null && (
-                <div className="flex items-center gap-1.5 pr-1.5 mr-1 border-r border-slate-800">
-                  <Zap className="h-3.5 w-3.5 fill-blue-500 text-blue-500 animate-pulse" />
-                  <span className="font-mono text-xs font-black text-blue-400 tabular-nums">
-                    {countdown}s
-                  </span>
-                </div>
-              )}
-              <span className="text-[10px] font-bold text-slate-400">自动分析</span>
-              <button
-                onClick={() => {
-                  if (activeRecordingTask) {
-                    setShowDisableConfirm(true);
-                  } else {
-                    setShowEnableConfirm(true);
-                  }
-                }}
-                className={`relative inline-flex h-5 w-9 items-center rounded-full transition-all focus:outline-none ${
-                  activeRecordingTask ? 'bg-blue-600 shadow-[0_0_10px_rgba(37,99,235,0.4)]' : 'bg-slate-700'
+        <div className="flex items-center gap-1.5 shrink-0">
+          {/* Auto Analysis Toggle Pill */}
+          <div className="flex items-center gap-2 px-2.5 h-8 rounded-lg border border-slate-800/80 bg-slate-950/70">
+            {activeRecordingTask && countdown !== null && (
+              <div className="flex items-center gap-1 pr-1.5 border-r border-slate-800">
+                <Zap className="h-3 w-3 fill-blue-500 text-blue-500 animate-pulse" />
+                <span className="font-mono text-[11px] font-bold text-blue-400 tabular-nums">
+                  {countdown}s
+                </span>
+              </div>
+            )}
+            <span className="text-[11px] font-medium text-slate-300">自动分析</span>
+            <button
+              type="button"
+              onClick={() => {
+                if (activeRecordingTask) {
+                  setShowDisableConfirm(true);
+                } else {
+                  setShowEnableConfirm(true);
+                }
+              }}
+              className={`relative inline-flex h-4 w-7 items-center rounded-full transition-all focus:outline-none cursor-pointer ${
+                activeRecordingTask ? "bg-blue-600 shadow-[0_0_8px_rgba(37,99,235,0.45)]" : "bg-slate-700"
+              }`}
+            >
+              <span
+                className={`inline-block h-3 w-3 transform rounded-full bg-white transition-transform ${
+                  activeRecordingTask ? "translate-x-3.5" : "translate-x-0.5"
                 }`}
-                style={{ minWidth: "36px" }}
-              >
-                <span
-                  className={`inline-block h-3 w-3 transform rounded-full bg-white transition-transform ${
-                    activeRecordingTask ? 'translate-x-5' : 'translate-x-1'
-                  }`}
-                />
-              </button>
-            </div>
-
-            {/* Config & Settings buttons */}
-            <motion.button
-              whileTap={{ scale: 0.93 }}
-              onClick={() => setShowRecordingModal(true)}
-              disabled={!!activeRecordingTask}
-              className={`p-2 rounded-2xl border transition-all disabled:opacity-50 flex items-center justify-center ${
-                activeRecordingTask
-                  ? "bg-red-950/60 border-red-800 text-red-400"
-                  : "bg-slate-800 border-slate-700 text-slate-100"
-              }`}
-              style={{ minWidth: "38px", minHeight: "38px" }}
-            >
-              <SlidersHorizontal className="h-4 w-4" />
-            </motion.button>
-
-            <motion.button
-              whileTap={{ scale: 0.93 }}
-              onClick={() => setShowSettings(true)}
-              disabled={!!activeRecordingTask}
-              className="p-2 bg-slate-800 border border-slate-700 text-slate-100 flex items-center justify-center rounded-2xl"
-              style={{ minWidth: "38px", minHeight: "38px" }}
-            >
-              <Settings className="h-4 w-4" />
-            </motion.button>
+              />
+            </button>
           </div>
+
+          {/* Config & Settings Icon Buttons (Unified h-8 w-8 rounded-lg) */}
+          <button
+            type="button"
+            onClick={() => setShowRecordingModal(true)}
+            disabled={!!activeRecordingTask}
+            title="自动任务参数"
+            className={`h-8 w-8 rounded-lg border transition-all disabled:opacity-40 flex items-center justify-center cursor-pointer active:scale-95 ${
+              activeRecordingTask
+                ? "bg-red-950/50 border-red-800/70 text-red-400"
+                : "bg-slate-950/70 border-slate-800/80 text-slate-300 hover:bg-slate-800 hover:text-white"
+            }`}
+          >
+            <SlidersHorizontal className="h-3.5 w-3.5" />
+          </button>
+
+          <button
+            type="button"
+            onClick={() => setShowSettings(true)}
+            disabled={!!activeRecordingTask}
+            title="监控流配置"
+            className="h-8 w-8 rounded-lg border border-slate-800/80 bg-slate-950/70 text-slate-300 hover:bg-slate-800 hover:text-white transition-all disabled:opacity-40 flex items-center justify-center cursor-pointer active:scale-95"
+          >
+            <Settings className="h-3.5 w-3.5" />
+          </button>
         </div>
       </div>
 
-      {/* Video Container & Thumb floating action bar */}
-      <div className="relative overflow-hidden rounded-2xl border border-slate-800 bg-slate-950 flex-1 min-h-0">
-        <div className="aspect-[21/9] w-full relative h-full">
+      {/* Video Container & Thumb floating action bar - Full height fill without forced 21:9 squash */}
+      <div className="relative overflow-hidden rounded-xl border border-slate-800 bg-black flex-1 min-h-0">
+        <div className="w-full h-full relative">
           <div ref={playerContainerRef} className="h-full w-full" />
 
           {/* Status Display Overlays */}
@@ -954,18 +954,17 @@ export const RealtimeAnalysisPanelPad = React.forwardRef<RealtimeAnalysisPanelPa
             </div>
           )}
 
-          {/* Thumb-Friendly Vertical Floating Action Toolbar (On the Right Edge for easy thumb accessibility when holding tablet) */}
-          <div className="absolute right-3 top-1/2 -translate-y-1/2 flex flex-col items-center gap-2 rounded-2xl bg-slate-900/80 p-1.5 border border-slate-700/40 backdrop-blur-md shadow-2xl z-20">
-            {/* Standard 44x44px Tap Targets */}
+          {/* Compact Floating Action Toolbar (Tucked neatly on the right edge to minimize video occlusion) */}
+          <div className="absolute right-2 top-1/2 -translate-y-1/2 flex flex-col items-center gap-1 rounded-xl bg-slate-900/65 p-1 border border-slate-700/40 backdrop-blur-md shadow-xl z-20">
             <motion.button
               type="button"
               whileTap={{ scale: 0.9 }}
               onClick={handleManualCaptureClick}
               disabled={status !== "ready" || !!activeRecordingTask}
-              className="w-11 h-11 rounded-xl bg-slate-950/50 hover:bg-slate-800 text-slate-100 flex items-center justify-center transition-colors disabled:opacity-30"
+              className="w-8 h-8 rounded-lg bg-slate-950/55 hover:bg-slate-800/80 text-slate-100 flex items-center justify-center transition-colors disabled:opacity-30 cursor-pointer"
               title="手动截图"
             >
-              <Camera className="h-5 w-5 text-blue-400" />
+              <Camera className="h-4 w-4 text-blue-400" />
             </motion.button>
 
             <motion.button
@@ -973,14 +972,14 @@ export const RealtimeAnalysisPanelPad = React.forwardRef<RealtimeAnalysisPanelPa
               whileTap={{ scale: 0.9 }}
               onClick={handleManualVideoToggle}
               disabled={status !== "ready" || !!activeRecordingTask || (isGlobalRecording && !isManualVideoRecording)}
-              className={`w-11 h-11 rounded-xl flex items-center justify-center transition-colors disabled:opacity-30 ${
+              className={`w-8 h-8 rounded-lg flex items-center justify-center transition-colors disabled:opacity-30 cursor-pointer ${
                 isManualVideoRecording
                   ? "bg-red-600 text-white animate-pulse"
-                  : "bg-slate-950/50 text-slate-100 hover:bg-slate-800"
+                  : "bg-slate-950/55 text-slate-100 hover:bg-slate-800/80"
               }`}
               title="手动录像"
             >
-              <Video className="h-5 w-5 text-emerald-400" />
+              <Video className="h-4 w-4 text-emerald-400" />
             </motion.button>
 
             <motion.button
@@ -988,14 +987,14 @@ export const RealtimeAnalysisPanelPad = React.forwardRef<RealtimeAnalysisPanelPa
               whileTap={{ scale: 0.9 }}
               onClick={handleManualAudioToggle}
               disabled={status !== "ready" || !!activeRecordingTask || (isGlobalRecording && !isManualAudioRecording)}
-              className={`w-11 h-11 rounded-xl flex items-center justify-center transition-colors disabled:opacity-30 ${
+              className={`w-8 h-8 rounded-lg flex items-center justify-center transition-colors disabled:opacity-30 cursor-pointer ${
                 isManualAudioRecording
                   ? "bg-red-600 text-white animate-pulse"
-                  : "bg-slate-950/50 text-slate-100 hover:bg-slate-800"
+                  : "bg-slate-950/55 text-slate-100 hover:bg-slate-800/80"
               }`}
               title="手动录音"
             >
-              <Mic className="h-5 w-5 text-amber-400" />
+              <Mic className="h-4 w-4 text-amber-400" />
             </motion.button>
           </div>
         </div>
