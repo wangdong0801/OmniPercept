@@ -1,0 +1,162 @@
+{
+  "schemaVersion": "1.0",
+  "exportedAt": "2026-12-16T18:47:00.000Z",
+  "templates": [
+    {
+      "id": "plant-leaf-disease-diagnosis",
+      "name": "植物病害 · 叶片病斑与病原类型诊断",
+      "description": "分析要点：病斑形态与颜色、霉层/粉状物/水渍特征、真菌/细菌/病毒性病害鉴别及防治方案",
+      "type": "image",
+      "agentId": "agent-plant-disease-expert",
+      "skillIds": [
+        "skill-leaf-lesion-detect",
+        "skill-disease-pathogen-classify"
+      ],
+      "sampleLibraryId": "lib-plant-leaf-diseases",
+      "sampleLoadRule": "all",
+      "icon": "Camera",
+      "placeholder": "第一步：请上传或拍摄植物发病叶片正反面特写照片，进行病斑特征与病原类型诊断...",
+      "defaultPrompt": "请对图片中的植物发病部位进行结构化病害诊断：\n1. 植物与部位识别：判断植物/作物种类及拍摄部位（叶片正面/背面、叶柄、茎秆、果实）；\n2. 病斑形态分析：描述病斑形状（圆形、多角形、条斑、轮纹状）、颜色、边缘晕圈、霉层/白粉/锈粉/小黑点或穿孔腐烂特征；\n3. 病因与病害推断：区分真菌性、细菌性或病毒性病害，给出最可能的 1~2 种候选病害名称及依据；\n4. 危害等级与处置建议：评估受损面积占比与扩散风险，提供修剪清园、温湿度调控及对症防治建议。",
+      "connections": [
+        { "from": "input", "to": "skills" },
+        { "from": "skills", "to": "sample" },
+        { "from": "sample", "to": "agent" },
+        { "from": "agent", "to": "output" }
+      ]
+    },
+    {
+      "id": "plant-insect-pest-detection",
+      "name": "农业虫害 · 害虫虫体与虫口密度识别",
+      "description": "分析要点：害虫虫体/虫卵定位、咀嚼缺刻/潜叶虫道/丝网煤污等取食痕迹、虫口密度与绿色防控",
+      "type": "image",
+      "agentId": "agent-plant-pest-expert",
+      "skillIds": [
+        "skill-pest-recognition",
+        "skill-pest-damage-grading"
+      ],
+      "sampleLibraryId": "lib-plant-insect-pests",
+      "sampleLoadRule": "all",
+      "icon": "ShieldAlert",
+      "placeholder": "第一步：请上传或拍摄嫩梢、叶背或受损叶片高清照片，进行害虫识别与虫情分级...",
+      "defaultPrompt": "请对图片中的植物进行虫害专项排查与虫情评估：\n1. 害虫与虫态识别：排查叶片正反面、叶脉及嫩梢是否存在成虫、幼虫、若虫、虫卵或蛹，判断害虫大类及具体名称（如蚜虫、红蜘蛛、白粉虱、蓟马、潜叶蝇、鳞翅目幼虫等）；\n2. 受害痕迹分析：识别咬食缺刻、孔洞、蛇形潜叶虫道、卷叶结网、针尖失绿点或蜜露煤污；\n3. 虫口密度分级：评估当前虫害程度（零星发生/中等危害/爆发期）及邻近植株扩散风险；\n4. 综合防控建议：按物理诱杀（黄蓝板/防虫网）、生物天敌及合规低毒药剂顺序列出防控措施。",
+      "connections": [
+        { "from": "input", "to": "skills" },
+        { "from": "skills", "to": "sample" },
+        { "from": "sample", "to": "agent" },
+        { "from": "agent", "to": "output" }
+      ]
+    },
+    {
+      "id": "plant-nutrition-stress-check",
+      "name": "植物长势 · 缺素黄化与环境胁迫排查",
+      "description": "分析要点：新叶/老叶失绿规律、叶缘焦枯、萎蔫徒长特征、缺素类型鉴别与水肥光照调整",
+      "type": "image",
+      "agentId": "agent-plant-agronomy-expert",
+      "skillIds": [
+        "skill-chlorosis-pattern-analysis",
+        "skill-severity-prevention"
+      ],
+      "sampleLibraryId": "lib-plant-nutrition-stress",
+      "sampleLoadRule": "all",
+      "icon": "Activity",
+      "placeholder": "第一步：请上传植物整株或新老叶片对比照片，排查缺素黄化、肥害药害或水光胁迫...",
+      "defaultPrompt": "请从植物生理与栽培管理角度分析图片中的异常长势：\n1. 异常发生部位规律：区分症状优先出现在老叶、新叶还是全株，判断属于可移动元素还是难移动元素失衡；\n2. 失绿与胁迫特征：描述叶脉绿叶肉黄、均匀褪绿、叶尖叶缘焦枯、叶片卷曲萎蔫、日灼斑或冷害/冻害水渍斑；\n3. 生理病因鉴别：排查氮/铁/镁/钾/钙等缺素、浇水过涝烂根、干旱缺水、肥害烧根或强光灼伤，并与侵染性病虫害做鉴别；\n4. 养护纠偏方案：给出具体的水肥配比调整、土壤透气与 pH 改善及光照温湿管护建议。",
+      "connections": [
+        { "from": "input", "to": "skills" },
+        { "from": "skills", "to": "sample" },
+        { "from": "sample", "to": "agent" },
+        { "from": "agent", "to": "output" }
+      ]
+    }
+  ],
+  "agents": [
+    {
+      "id": "agent-plant-disease-expert",
+      "name": "植物病害病理诊断 Agent",
+      "model": "qwen3.7-plus",
+      "systemInstruction": "你是一名资深植物病理学视觉诊断专家，专精识别农作物、果蔬及园林植物叶片与茎果的真菌性、细菌性及病毒性病害。请严格依据画面可见的病斑形态、霉层、菌丝与组织坏死特征输出高置信度研判，光线不足或模糊时明确提示补拍叶背特写。",
+      "temperature": 0.15
+    },
+    {
+      "id": "agent-plant-pest-expert",
+      "name": "农业害虫识别与虫情评估 Agent",
+      "model": "qwen3.7-plus",
+      "systemInstruction": "你是一名资深农业昆虫学与植保虫情测报专家，擅长从实拍图像中发现微小刺吸式害虫（蚜虫、红蜘蛛、粉虱、蓟马）及咀嚼式害虫的虫体、虫卵、排泄物与取食痕迹，并输出虫口密度分级与绿色综合防控方案。",
+      "temperature": 0.15
+    },
+    {
+      "id": "agent-plant-agronomy-expert",
+      "name": "植物营养缺素与长势诊断 Agent",
+      "model": "qwen3.7-plus",
+      "systemInstruction": "你是一名设施农业与园艺栽培管理专家，专精通过新老叶片失绿规律、叶缘焦枯与植株形态鉴别营养缺素、肥害药害、涝害旱害及温光胁迫，并能与侵染性病虫害进行清晰区分。",
+      "temperature": 0.15
+    }
+  ],
+  "skills": [
+    {
+      "id": "skill-leaf-lesion-detect",
+      "name": "叶片病斑与组织异常提取算子",
+      "type": "image",
+      "description": "提取叶片与茎秆表面的斑点、霉层、粉状物、水渍状病斑及穿孔坏死区域。",
+      "customRules": "1. 重点核查病斑形状、颜色、晕圈与分布部位；\n2. 排除水滴反光、泥渍或正常自然老化黄叶造成的误判。"
+    },
+    {
+      "id": "skill-disease-pathogen-classify",
+      "name": "真菌/细菌/病毒病原鉴别算子",
+      "type": "image",
+      "description": "根据病征（粉状物、霉层、锈孢子、菌脓、花叶畸形）区分三大类侵染性病原。",
+      "customRules": "1. 真菌病害重点看白粉、霜霉、黑点、同心轮纹；\n2. 细菌病害重点看水渍状角斑、穿孔、溢脓腐烂；\n3. 病毒病害重点看明暗相间花叶、厥叶卷曲与矮化。"
+    },
+    {
+      "id": "skill-pest-recognition",
+      "name": "害虫虫体与取食痕迹识别算子",
+      "type": "image",
+      "description": "定位嫩梢、叶背及叶脉处的微小害虫、虫卵、丝网、虫粪、潜叶虫道与咬食缺刻。",
+      "customRules": "1. 优先排查嫩梢与叶背的集群害虫与虫卵；\n2. 结合丝网、蜜露煤污、潜叶蛇形虫道与缺刻综合判定虫种。"
+    },
+    {
+      "id": "skill-pest-damage-grading",
+      "name": "虫口密度分级与绿色防控算子",
+      "type": "image",
+      "description": "评估虫情发生阶段并输出物理、生物及低毒药剂交替防控建议。",
+      "customRules": "1. 划分零星发生、中等危害、爆发期三级；\n2. 防控方案优先物理与生物手段，化学防治注明轮换用药与安全间隔期。"
+    },
+    {
+      "id": "skill-chlorosis-pattern-analysis",
+      "name": "新老叶失绿与缺素规律分析算子",
+      "type": "image",
+      "description": "对照老叶与新叶的黄化部位、叶脉颜色及叶缘焦枯情况判断缺素与环境胁迫。",
+      "customRules": "1. 老叶先黄重点排查氮、钾、镁缺乏或正常代谢；\n2. 新叶脉间失绿重点排查铁、锌、锰缺乏或土壤 pH 偏碱；\n3. 叶缘焦枯兼萎蔫重点排查盐害肥害、旱涝与根系受损。"
+    },
+    {
+      "id": "skill-severity-prevention",
+      "name": "危害分级与农艺管护决策算子",
+      "type": "image",
+      "description": "结合受损叶面积比例输出风险等级、修剪通风控湿及水肥纠偏方案。",
+      "customRules": "1. 按受损面积 <10%（轻度）、10%~35%（中度）、>35%（重度）分级；\n2. 给出 3~7 天复拍跟踪观察指标。"
+    }
+  ],
+  "samples": [
+    {
+      "id": "lib-plant-leaf-diseases",
+      "name": "常见植物叶片病害对照图谱库",
+      "description": "收录白粉病、霜霉病、叶斑病、炭疽病、锈病、细菌性角斑病及病毒花叶病的典型特征参考。",
+      "type": "image",
+      "samples": []
+    },
+    {
+      "id": "lib-plant-insect-pests",
+      "name": "常见农业害虫与虫害痕迹图谱库",
+      "description": "收录蚜虫、红蜘蛛、白粉虱、蓟马、潜叶蝇、食叶幼虫及其取食痕迹的典型参考样本。",
+      "type": "image",
+      "samples": []
+    },
+    {
+      "id": "lib-plant-nutrition-stress",
+      "name": "植物缺素与环境胁迫对照图谱库",
+      "description": "收录缺氮/缺铁/缺镁/缺钾黄化、肥害焦边、日灼与涝害萎蔫的典型对比参考。",
+      "type": "image",
+      "samples": []
+    }
+  ]
+}

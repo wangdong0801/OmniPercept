@@ -1,6 +1,9 @@
+export const DEFAULT_EZVIZ_APP_KEY = "99020de0babb4e26aa9d574b500c5d19";
+export const DEFAULT_EZVIZ_APP_SECRET = "bebbd9a30e81e9e62865bc2b7fdff04c";
+
 export async function getEzvizToken(appKey?: string, appSecret?: string) {
-  const finalKey = appKey?.trim() || (process.env.EZVIZ_APP_KEY as string) || "";
-  const finalSecret = appSecret?.trim() || (process.env.EZVIZ_APP_SECRET as string) || "";
+  const finalKey = appKey?.trim() || (process.env.EZVIZ_APP_KEY as string) || DEFAULT_EZVIZ_APP_KEY;
+  const finalSecret = appSecret?.trim() || (process.env.EZVIZ_APP_SECRET as string) || DEFAULT_EZVIZ_APP_SECRET;
 
   if (!finalKey || !finalSecret) {
     throw new Error("缺少 EZVIZ AppKey 或 AppSecret，请在设备管理设置或后台环境变量中进行配置。");

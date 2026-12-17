@@ -279,6 +279,7 @@ export default function App() {
     setCurrentModelName(modelId);
     setAiMode("qwen");
     setShowModelDropdown(false);
+    window.dispatchEvent(new CustomEvent("ai-model-changed", { detail: modelId }));
   };
 
   // 点击外部关闭下拉菜单
@@ -295,6 +296,18 @@ export default function App() {
   const [hasActiveTask, setHasActiveTask] = useState<boolean>(() => {
     return !!localStorage.getItem("active_recording_task");
   });
+
+  // 允许子组件（如模型模态不兼容提示条）一键请求切换模型
+  useEffect(() => {
+    const handleSwitchModelRequest = (e: Event) => {
+      const modelId = (e as CustomEvent<string>).detail;
+      if (modelId) {
+        selectModel(modelId);
+      }
+    };
+    window.addEventListener("request-switch-model", handleSwitchModelRequest);
+    return () => window.removeEventListener("request-switch-model", handleSwitchModelRequest);
+  }, [hasActiveTask, localIp, localPort]);
   const [realtimeStatus, setRealtimeStatus] = useState<"idle" | "connecting" | "ready" | "error">("idle");
   const [historyOpenTrigger, setHistoryOpenTrigger] = useState<number>(0);
 

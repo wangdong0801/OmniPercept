@@ -4,7 +4,7 @@ import { EZUIKitPlayer } from "ezuikit-js";
 import { AnimatePresence, motion } from "motion/react";
 import { AiWorkspaceTab, RealtimeStreamConfig, RecordingConfig, RecordingTask } from "../../types";
 import { RecordingConfigModal } from "./RecordingConfigModal";
-import { getEzvizDevices, getEzvizToken } from "../../utils/ezvizService";
+import { DEFAULT_EZVIZ_APP_KEY, DEFAULT_EZVIZ_APP_SECRET, getEzvizDevices, getEzvizToken } from "../../utils/ezvizService";
 
 const DEFAULT_STREAM_URL = "ezopen://open.ys7.com/GG1317579/1.hd.live";
 
@@ -532,8 +532,8 @@ export const RealtimeAnalysisPanelPad = React.forwardRef<RealtimeAnalysisPanelPa
 
   const [tempUrl, setTempUrl] = useState(config.streamUrl);
   const [tempToken, setTempToken] = useState(config.accessToken);
-  const [ezvizAppKey, setEzvizAppKey] = useState(localStorage.getItem("EZVIZ_APP_KEY") || process.env.EZVIZ_APP_KEY || "");
-  const [ezvizAppSecret, setEzvizAppSecret] = useState(localStorage.getItem("EZVIZ_APP_SECRET") || process.env.EZVIZ_APP_SECRET || "");
+  const [ezvizAppKey, setEzvizAppKey] = useState(localStorage.getItem("EZVIZ_APP_KEY")?.trim() || process.env.EZVIZ_APP_KEY || DEFAULT_EZVIZ_APP_KEY);
+  const [ezvizAppSecret, setEzvizAppSecret] = useState(localStorage.getItem("EZVIZ_APP_SECRET")?.trim() || process.env.EZVIZ_APP_SECRET || DEFAULT_EZVIZ_APP_SECRET);
   const [isFetchingToken, setIsFetchingToken] = useState(false);
   const [lastSavedAt, setLastSavedAt] = useState<string>("");
   const [showSettings, setShowSettings] = useState(false);
@@ -542,43 +542,52 @@ export const RealtimeAnalysisPanelPad = React.forwardRef<RealtimeAnalysisPanelPa
   const [showDisableConfirm, setShowDisableConfirm] = useState(false);
   const [deviceList, setDeviceList] = useState<EzvizDevice[]>([]);
   const [isFetchingDevices, setIsFetchingDevices] = useState(false);
+  const hasAutoConnectedRef = useRef(false);
 
   useEffect(() => {
     setTempUrl(config.streamUrl);
     setTempToken(config.accessToken);
   }, [config.streamUrl, config.accessToken]);
 
+  const mapOnlineDevices = (devices: any[]): EzvizDevice[] =>
+    devices
+      .filter((item: any) => item.status === 1)
+      .map((item: any) => ({
+        label: item.deviceName || item.name || item.deviceSerial || "未知设备",
+        value: item.url || item.liveUrl || `ezopen://open.ys7.com/${item.deviceSerial || item.serial}/${item.channelNo || 1}.hd.live`,
+      }));
+
   const fetchDeviceList = useCallback(async (token: string) => {
     if (!token || token.length < 20) return;
     setIsFetchingDevices(true);
     try {
       const devices = await getEzvizDevices(token);
-      if (devices && devices.length > 0) {
-        const list = devices
-          .filter((item: any) => item.status === 1)
-          .map((item: any) => ({
-            label: item.deviceName || item.name || item.deviceSerial || "未知设备",
-            value: item.url || item.liveUrl || `ezopen://open.ys7.com/${item.deviceSerial || item.serial}/${item.channelNo || 1}.hd.live`,
-          }));
-        setDeviceList(list);
-      } else {
-        console.warn("[RealtimePanelPad] No devices found or empty response from EZVIZ API.");
-        // Fallback if no devices returned
-        const mockDevices: EzvizDevice[] = [
-          {
-            label: "1号监控点-核心区 (模拟)",
-            value: "ezopen://open.ys7.com/GG1317579/1.hd.live",
-          },
-          {
-            label: "2号监控点-外围防护 (模拟)",
-            value: "ezopen://open.ys7.com/GG1317580/1.hd.live",
-          },
-        ];
-        setDeviceList(mockDevices);
+      const onlineList = Array.isArray(devices) ? mapOnlineDevices(devices) : [];
+      if (onlineList.length > 0) {
+        setDeviceList(onlineList);
+        return;
       }
+      console.warn("[RealtimePanelPad] No online devices found from EZVIZ API.");
+      setDeviceList([]);
     } catch (err: any) {
-      console.warn("[RealtimePanelPad] Failed to fetch device list from EZVIZ API (credentials might be invalid or expired):", err.message || err);
-      // Fallback to mock device list so the application remains fully testable and functional!
+      console.warn("[RealtimePanelPad] Failed to fetch device list with current token, trying token refresh:", err.message || err);
+      // Token 可能已过期，尝试自动刷新一次 Token 后重试拉取在线设备
+      if (ezvizAppKey && ezvizAppSecret) {
+        try {
+          const tokenData = await getEzvizToken(ezvizAppKey, ezvizAppSecret);
+          if (tokenData?.accessToken) {
+            setTempToken(tokenData.accessToken);
+            const retryDevices = await getEzvizDevices(tokenData.accessToken);
+            const retryOnlineList = Array.isArray(retryDevices) ? mapOnlineDevices(retryDevices) : [];
+            if (retryOnlineList.length > 0) {
+              setDeviceList(retryOnlineList);
+              return;
+            }
+          }
+        } catch (refreshErr: any) {
+          console.warn("[RealtimePanelPad] Token refresh & retry failed:", refreshErr?.message || refreshErr);
+        }
+      }
       const mockDevices: EzvizDevice[] = [
         {
           label: "1号监控点-核心区 (模拟)",
@@ -589,12 +598,11 @@ export const RealtimeAnalysisPanelPad = React.forwardRef<RealtimeAnalysisPanelPa
           value: "ezopen://open.ys7.com/GG1317580/1.hd.live",
         },
       ];
-      console.log("[RealtimePanelPad] Falling back to mock device list:", mockDevices);
       setDeviceList(mockDevices);
     } finally {
       setIsFetchingDevices(false);
     }
-  }, []);
+  }, [ezvizAppKey, ezvizAppSecret]);
 
   useEffect(() => {
     if (tempToken && tempToken.length > 20) {
@@ -625,23 +633,40 @@ export const RealtimeAnalysisPanelPad = React.forwardRef<RealtimeAnalysisPanelPa
     }
   }, [ezvizAppKey, ezvizAppSecret, tempToken, handleRefreshEzvizToken]);
 
-  // 自动加载第一个视频的逻辑
+  // 进入页面时默认自动连接并播放一个在线视频
   useEffect(() => {
-    if (deviceList.length > 0 && (!config.streamUrl || config.streamUrl === DEFAULT_STREAM_URL)) {
-      const firstDevice = deviceList[0];
-      console.log("[RealtimePanelPad] Auto-loading first video:", firstDevice.label);
+    if (hasAutoConnectedRef.current) return;
+    if (deviceList.length === 0) return;
 
+    const effectiveToken = tempToken || config.accessToken;
+    if (!effectiveToken || effectiveToken.length < 20) return;
+
+    // 优先复用当前配置中仍然在线的设备，否则默认选用第一个在线设备
+    const matchedOnline = config.streamUrl
+      ? deviceList.find((d) => d.value === config.streamUrl)
+      : undefined;
+    const targetDevice = matchedOnline || deviceList[0];
+
+    hasAutoConnectedRef.current = true;
+    const needsConfigUpdate =
+      config.streamUrl !== targetDevice.value ||
+      config.accessToken !== effectiveToken;
+
+    if (needsConfigUpdate) {
+      console.log("[RealtimePanelPad] Auto-loading online video:", targetDevice.label);
       const nextConfig = {
         ...config,
-        streamUrl: firstDevice.value,
-        accessToken: tempToken || config.accessToken
+        streamUrl: targetDevice.value,
+        accessToken: effectiveToken,
       };
-
       onConfigChange(nextConfig);
       localStorage.setItem("ai_analysis_stream_config", JSON.stringify(nextConfig));
       onConnect();
+    } else if (connectVersion === 0) {
+      console.log("[RealtimePanelPad] Auto-connecting saved online video:", targetDevice.label);
+      onConnect();
     }
-  }, [deviceList, config, onConfigChange, onConnect, tempToken]);
+  }, [deviceList, config, tempToken, connectVersion, onConfigChange, onConnect]);
 
   const syncPlayerSize = () => {
     const container = playerContainerRef.current;

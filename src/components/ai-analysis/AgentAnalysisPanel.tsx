@@ -1539,6 +1539,92 @@ export const AgentAnalysisPanel = React.forwardRef<AgentAnalysisPanelHandle, Age
     };
   }, [isThinking, dynamicThinkingLogs, thinkingStep, isThoughtExpanded]);
 
+  const [selectedModelName, setSelectedModelName] = useState<string>(
+    () => localStorage.getItem("selected_qwen_model") || localStorage.getItem("ai_model_name") || "qwen3.7-plus"
+  );
+
+  useEffect(() => {
+    const syncModel = (e?: Event) => {
+      const customDetail = (e as CustomEvent<string> | undefined)?.detail;
+      const next = customDetail || localStorage.getItem("selected_qwen_model") || localStorage.getItem("ai_model_name") || "qwen3.7-plus";
+      setSelectedModelName(next);
+    };
+    window.addEventListener("ai-model-changed", syncModel);
+    window.addEventListener("storage", syncModel);
+    return () => {
+      window.removeEventListener("ai-model-changed", syncModel);
+      window.removeEventListener("storage", syncModel);
+    };
+  }, []);
+
+  const modalityWarning = useMemo<{
+    severity: "warning" | "error";
+    message: string;
+    recommendedModel?: string;
+  } | null>(() => {
+    if (aiMode !== "qwen") return null;
+
+    const hasImage =
+      activeTab === "offline"
+        ? offlineAssets.some((a) => a.mimeType.startsWith("image/"))
+        : captures.length > 0;
+    const hasVideo =
+      activeTab === "offline"
+        ? offlineAssets.some((a) => a.mimeType.startsWith("video/"))
+        : videos.length > 0;
+    const hasAudio =
+      activeTab === "offline"
+        ? offlineAssets.some((a) => a.mimeType.startsWith("audio/"))
+        : audios.length > 0;
+    const hasDocument =
+      activeTab === "offline" &&
+      offlineAssets.some(
+        (a) => !a.mimeType.startsWith("image/") && !a.mimeType.startsWith("video/") && !a.mimeType.startsWith("audio/")
+      );
+
+    if (!hasImage && !hasVideo && !hasAudio) return null;
+
+    const modelLower = selectedModelName.toLowerCase();
+    const isOmni = modelLower.includes("omni");
+    const isPureText = modelLower === "qwen3.5:9b";
+    const modalityCount = Number(hasImage) + Number(hasVideo) + Number(hasAudio);
+
+    if (isPureText) {
+      return {
+        severity: hasDocument ? "warning" : "error",
+        message: `当前模型 ${selectedModelName} 为纯文本模型，不支持图片/视频/音频分析${hasDocument ? "，仅支持文档核验" : ""}。`,
+        recommendedModel: hasAudio ? "qwen3.5-omni-plus" : "qwen3.7-plus",
+      };
+    }
+
+    if (!isOmni && hasAudio) {
+      if (!hasImage && !hasVideo && !hasDocument) {
+        return {
+          severity: "error",
+          message: `当前模型 ${selectedModelName} 不支持音频分析，无法直接启动研判。`,
+          recommendedModel: "qwen3.5-omni-plus",
+        };
+      }
+      return {
+        severity: "warning",
+        message: `当前模型 ${selectedModelName} 不支持音频分析，音频素材将被自动忽略（仅分析图片/视频）。`,
+        recommendedModel: "qwen3.5-omni-plus",
+      };
+    }
+
+    if (modelLower === "qwen-omni-turbo" && modalityCount > 1) {
+      return {
+        severity: "warning",
+        message: `当前模型 ${selectedModelName} 单次仅支持单一模态，混传时仅分析优先素材（视频 > 图片 > 音频）。`,
+        recommendedModel: "qwen3.5-omni-plus",
+      };
+    }
+
+    return null;
+  }, [aiMode, activeTab, offlineAssets, captures.length, videos.length, audios.length, selectedModelName]);
+
+  const isStartBlocked = modalityWarning?.severity === "error";
+
   const currentModeLabel = activeTab === "realtime" ? "实时分析" : "离线分析";
   const canRun = useMemo(() => {
     if (activeTab === "offline") {
@@ -3038,20 +3124,21 @@ export const AgentAnalysisPanel = React.forwardRef<AgentAnalysisPanelHandle, Age
                 {!isAnalyzing && (!result && !dynamicResultText || hasError) && !activeRecordingTask && (
                   <button
                     type="button"
-                    disabled={!canRun}
+                    disabled={!canRun || isStartBlocked}
                     onClick={() => {
+                      if (isStartBlocked) return;
                       if (onStartAnalysis) {
                         onStartAnalysis();
                       } else {
                         startSimulation(true);
                       }
                     }}
-                    className={`h-6 flex items-center gap-1 rounded-md border px-2 text-[10px] font-semibold tracking-wide text-white transition-all active:scale-95 shrink-0 cursor-pointer ${canRun
-                      ? "bg-blue-600 hover:bg-blue-500 border-blue-500/50 shadow-sm shadow-blue-500/20"
+                    className={`h-6 flex items-center gap-1 rounded-md border px-2 text-[10px] font-semibold tracking-wide text-white transition-all active:scale-95 shrink-0 ${canRun && !isStartBlocked
+                      ? "bg-blue-600 hover:bg-blue-500 border-blue-500/50 shadow-sm shadow-blue-500/20 cursor-pointer"
                       : "bg-slate-700/50 text-white/30 cursor-not-allowed border-slate-700"
                       }`}
                   >
-                    <Zap className={`h-2.5 w-2.5 shrink-0 ${canRun ? "fill-current" : ""}`} />
+                    <Zap className={`h-2.5 w-2.5 shrink-0 ${canRun && !isStartBlocked ? "fill-current" : ""}`} />
                     {hasError ? "重新分析" : "启动分析"}
                   </button>
                 )}
@@ -3059,21 +3146,22 @@ export const AgentAnalysisPanel = React.forwardRef<AgentAnalysisPanelHandle, Age
                   <div className="grid grid-cols-2 gap-1.5 shrink-0">
                     <button
                       type="button"
-                      disabled={!canRun}
+                      disabled={!canRun || isStartBlocked}
                       onClick={() => {
+                        if (isStartBlocked) return;
                         if (onStartAnalysis) {
                           onStartAnalysis();
                         } else {
                           startSimulation(true);
                         }
                       }}
-                      className={`h-6 w-full whitespace-nowrap flex items-center justify-center gap-1 rounded-md border px-2 text-[10px] font-semibold tracking-wide text-white transition-all active:scale-95 ${canRun
+                      className={`h-6 w-full whitespace-nowrap flex items-center justify-center gap-1 rounded-md border px-2 text-[10px] font-semibold tracking-wide text-white transition-all active:scale-95 ${canRun && !isStartBlocked
                         ? "bg-blue-600 hover:bg-blue-500 border-blue-500/50 shadow-sm shadow-blue-500/20 cursor-pointer"
                         : "bg-slate-700/50 text-white/30 cursor-not-allowed border-slate-700"
                         }`}
                       title="直接再次触发分析"
                     >
-                      <Zap className={`h-2.5 w-2.5 shrink-0 ${canRun ? "fill-current" : ""}`} />
+                      <Zap className={`h-2.5 w-2.5 shrink-0 ${canRun && !isStartBlocked ? "fill-current" : ""}`} />
                       重新分析
                     </button>
                     <button
@@ -3394,6 +3482,39 @@ export const AgentAnalysisPanel = React.forwardRef<AgentAnalysisPanelHandle, Age
           </div>
         )}
 
+        {/* 模型与素材模态兼容性提示 */}
+        {modalityWarning && (
+          <div
+            className={`mb-2.5 flex items-start justify-between gap-2 rounded-xl border px-3 py-2 text-[11px] leading-relaxed ${
+              modalityWarning.severity === "error"
+                ? "border-rose-500/40 bg-rose-950/35 text-rose-200"
+                : "border-amber-500/40 bg-amber-950/30 text-amber-200"
+            }`}
+          >
+            <div className="flex items-start gap-2 min-w-0">
+              <AlertTriangle
+                className={`h-3.5 w-3.5 shrink-0 mt-0.5 ${
+                  modalityWarning.severity === "error" ? "text-rose-400" : "text-amber-400"
+                }`}
+              />
+              <span>{modalityWarning.message}</span>
+            </div>
+            {modalityWarning.recommendedModel && !isAnalyzing && !activeRecordingTask && (
+              <button
+                type="button"
+                onClick={() => {
+                  window.dispatchEvent(
+                    new CustomEvent("request-switch-model", { detail: modalityWarning.recommendedModel })
+                  );
+                }}
+                className="shrink-0 rounded-lg border border-blue-400/40 bg-blue-600/25 px-2 py-1 text-[10px] font-semibold text-blue-200 hover:bg-blue-600/40 transition-colors cursor-pointer whitespace-nowrap"
+              >
+                切换 {modalityWarning.recommendedModel}
+              </button>
+            )}
+          </div>
+        )}
+
         {/* 全屏大图预览 */}
         <AnimatePresence>
           {showFullscreen && (
@@ -3592,8 +3713,12 @@ export const AgentAnalysisPanel = React.forwardRef<AgentAnalysisPanelHandle, Age
               }}
             />
             <div
-              className={`pointer-events-none absolute top-1/3 left-1/2 -translate-x-1/2 -translate-y-1/2 h-48 w-48 rounded-full blur-3xl transition-colors duration-500 ${canRun ? "bg-blue-500/20" : "bg-sky-500/10"
-                }`}
+              className="pointer-events-none absolute inset-0 transition-opacity duration-500"
+              style={{
+                background: canRun
+                  ? "radial-gradient(circle at 50% 42%, rgba(59, 130, 246, 0.22) 0%, rgba(59, 130, 246, 0.06) 35%, rgba(59, 130, 246, 0) 68%)"
+                  : "radial-gradient(circle at 50% 42%, rgba(56, 189, 248, 0.14) 0%, rgba(56, 189, 248, 0.04) 35%, rgba(56, 189, 248, 0) 68%)",
+              }}
             />
 
             {/* AI Core Orbital Icon */}
@@ -3627,6 +3752,21 @@ export const AgentAnalysisPanel = React.forwardRef<AgentAnalysisPanelHandle, Age
             <div className="relative z-10 text-sm font-bold tracking-wider text-slate-100">
               {canRun ? "多模态研判引擎已就绪" : "智能研判引擎待命中"}
             </div>
+            {!canRun && (
+              <div className="relative z-10 mt-2 text-[11px] text-slate-400 text-center">
+                {activeTab === "realtime" ? (
+                  <>
+                    请通过左侧视频的{" "}
+                    <span className="text-blue-400 font-medium">抓拍</span> /{" "}
+                    <span className="text-emerald-400 font-medium">录屏</span> /{" "}
+                    <span className="text-amber-400 font-medium">录音</span>{" "}
+                    添加素材
+                  </>
+                ) : (
+                  "请先在左侧上传或采集分析素材"
+                )}
+              </div>
+            )}
           </div>
         )}
 

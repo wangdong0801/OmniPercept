@@ -39,13 +39,11 @@ export const OfflineAnalysisPanelPad: React.FC<OfflineAnalysisPanelPadProps> = (
   onRemoveAsset,
 }) => {
   const fileInputRef = useRef<HTMLInputElement>(null);
-  const videoRef = useRef<HTMLVideoElement>(null);
-  const cameraStreamRef = useRef<MediaStream | null>(null);
+  const cameraInputRef = useRef<HTMLInputElement>(null);
   const mediaRecorderRef = useRef<MediaRecorder | null>(null);
   const audioChunksRef = useRef<Blob[]>([]);
   const timerRef = useRef<number | null>(null);
 
-  const [isCameraActive, setIsCameraActive] = useState(false);
   const [isRecording, setIsRecording] = useState(false);
   const [recordingSeconds, setRecordingSeconds] = useState(0);
   const [error, setError] = useState<string | null>(null);
@@ -55,7 +53,6 @@ export const OfflineAnalysisPanelPad: React.FC<OfflineAnalysisPanelPadProps> = (
 
   useEffect(() => {
     return () => {
-      stopCamera();
       stopRecording();
     };
   }, []);
@@ -90,61 +87,38 @@ export const OfflineAnalysisPanelPad: React.FC<OfflineAnalysisPanelPadProps> = (
     return `${mins}:${secs}`;
   };
 
-  const stopCamera = () => {
-    if (cameraStreamRef.current) {
-      cameraStreamRef.current.getTracks().forEach((track) => track.stop());
-      cameraStreamRef.current = null;
-    }
-    setIsCameraActive(false);
-  };
-
-  const startCamera = async () => {
+  const openNativeCamera = () => {
     setError(null);
-    try {
-      const stream = await navigator.mediaDevices.getUserMedia({
-        video: { facingMode: "environment" },
-      });
-      cameraStreamRef.current = stream;
-      setIsCameraActive(true);
-      window.setTimeout(() => {
-        if (videoRef.current) {
-          videoRef.current.srcObject = stream;
-        }
-      }, 120);
-    } catch (err) {
-      console.error("Failed to open camera:", err);
-      setError("无法启动摄像头，请检查浏览器权限或设备是否被占用。");
+    if (cameraInputRef.current) {
+      cameraInputRef.current.value = "";
+      cameraInputRef.current.click();
     }
   };
 
-  const capturePhoto = () => {
-    if (!videoRef.current) return;
-    try {
-      const canvas = document.createElement("canvas");
-      canvas.width = videoRef.current.videoWidth || 1280;
-      canvas.height = videoRef.current.videoHeight || 720;
-      const ctx = canvas.getContext("2d");
-      if (!ctx) {
-        setError("拍照失败，无法获取画布上下文。");
-        return;
-      }
-      ctx.drawImage(videoRef.current, 0, 0, canvas.width, canvas.height);
-      const dataUrl = canvas.toDataURL("image/jpeg");
-      const asset: OfflineAssetItem = {
-        id: createAssetId(),
-        type: "capture",
-        name: `现场拍摄_${new Date().toLocaleTimeString("zh-CN")}.jpg`,
-        mimeType: "image/jpeg",
-        dataUrl,
-        createdAt: new Date().toISOString(),
-        sourceLabel: "现场拍摄",
+  const handleCameraCapture = (files: FileList | null) => {
+    if (!files || files.length === 0) return;
+    setError(null);
+    Array.from(files).forEach((file) => {
+      const reader = new FileReader();
+      reader.onload = () => {
+        const ext = file.name.split(".").pop()?.toLowerCase() || "jpg";
+        const mimeType = file.type || "image/jpeg";
+        const asset: OfflineAssetItem = {
+          id: createAssetId(),
+          type: "capture",
+          name: `现场拍摄_${new Date().toLocaleTimeString("zh-CN")}.${ext}`,
+          mimeType,
+          dataUrl: String(reader.result || ""),
+          createdAt: new Date().toISOString(),
+          sourceLabel: "现场拍摄",
+        };
+        onAddAsset(asset);
       };
-      onAddAsset(asset);
-      stopCamera();
-    } catch (err) {
-      console.error("Failed to capture photo:", err);
-      setError("现场拍摄失败，请重试。");
-    }
+      reader.onerror = () => {
+        setError("读取拍摄照片失败，请重试。");
+      };
+      reader.readAsDataURL(file);
+    });
   };
 
   const stopRecording = () => {
@@ -308,7 +282,22 @@ export const OfflineAnalysisPanelPad: React.FC<OfflineAnalysisPanelPadProps> = (
         multiple
         accept="image/*,audio/*,video/*,.pdf,.doc,.docx,.xls,.xlsx,.ppt,.pptx,.txt"
         className="hidden"
-        onChange={(event) => processFiles(event.target.files)}
+        onChange={(event) => {
+          processFiles(event.target.files);
+          event.target.value = "";
+        }}
+      />
+
+      <input
+        ref={cameraInputRef}
+        type="file"
+        accept="image/*"
+        capture="environment"
+        className="hidden"
+        onChange={(event) => {
+          handleCameraCapture(event.target.files);
+          event.target.value = "";
+        }}
       />
 
       {/* Quick Action Cards - Large, Touch Friendly, with Pressed scale feedback */}
@@ -329,7 +318,7 @@ export const OfflineAnalysisPanelPad: React.FC<OfflineAnalysisPanelPadProps> = (
         <motion.button
           type="button"
           whileTap={{ scale: 0.95 }}
-          onClick={startCamera}
+          onClick={openNativeCamera}
           className="rounded-2xl border border-slate-800 bg-[#131a2d] p-2.5 text-center transition-all hover:border-amber-500/50 hover:bg-amber-950/10 flex flex-col items-center justify-center min-h-[85px]"
         >
           <div className="mb-1 flex h-10 w-10 items-center justify-center rounded-2xl bg-amber-950/70 text-amber-400">
@@ -366,35 +355,6 @@ export const OfflineAnalysisPanelPad: React.FC<OfflineAnalysisPanelPadProps> = (
         </motion.button>
       </div>
 
-      {isCameraActive && (
-        <div className="space-y-3 rounded-2xl border border-slate-800 bg-slate-950/80 p-3">
-          <div className="relative overflow-hidden rounded-xl border border-slate-800 bg-black">
-            <video ref={videoRef} autoPlay playsInline className="aspect-video w-full object-cover" />
-            <div className="absolute left-3 top-3 rounded-full bg-red-500/90 px-2 py-0.5 text-[10px] font-semibold text-white">
-              摄像头已启用
-            </div>
-          </div>
-          <div className="flex gap-2">
-            <motion.button
-              type="button"
-              whileTap={{ scale: 0.95 }}
-              onClick={capturePhoto}
-              className="flex-1 rounded-xl bg-blue-600 py-3 text-xs font-bold text-white hover:bg-blue-500 active:bg-blue-700 shadow-md"
-            >
-              拍照并添加
-            </motion.button>
-            <motion.button
-              type="button"
-              whileTap={{ scale: 0.95 }}
-              onClick={stopCamera}
-              className="flex-1 rounded-xl border border-slate-700 bg-slate-800 py-3 text-xs font-bold text-slate-200 hover:bg-slate-700"
-            >
-              取消
-            </motion.button>
-          </div>
-        </div>
-      )}
-
       {error && (
         <div className="flex items-start gap-2 rounded-2xl border border-red-900/50 bg-red-950/30 p-3 text-xs text-red-300">
           <AlertCircle className="mt-0.5 h-4 w-4 shrink-0" />
@@ -411,9 +371,9 @@ export const OfflineAnalysisPanelPad: React.FC<OfflineAnalysisPanelPadProps> = (
         </div>
         <div className="flex-1 overflow-y-auto pr-1 custom-scrollbar min-h-0">
           {assets.length === 0 ? (
-            <div className="flex h-full flex-col items-center justify-center rounded-2xl border border-dashed border-slate-800/60 bg-slate-950/40 text-center p-3">
-              <Upload className="h-4 w-4 text-slate-600 mb-1" />
-              <p className="text-[10px] text-slate-500">暂无素材，请先通过上方按钮采集或上传。</p>
+            <div className="flex h-full flex-col items-center justify-center gap-1 rounded-2xl border border-dashed border-slate-800/60 bg-slate-950/40 text-center p-3">
+              <p className="text-[11px] font-medium text-slate-400">暂无素材，请点击上方「文件上传」「现场拍摄」或「现场录音」添加</p>
+              <p className="text-[10px] text-slate-500">支持图片、音频、视频及常见文档格式，添加后将展示在此处</p>
             </div>
           ) : (
             <div className="flex flex-wrap gap-2.5 items-center justify-start min-h-full py-1 w-full">

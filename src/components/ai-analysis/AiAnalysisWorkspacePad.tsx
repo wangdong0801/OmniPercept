@@ -818,31 +818,6 @@ export const AiAnalysisWorkspacePad: React.FC<AiAnalysisWorkspacePadProps> = ({
     }));
   }, []);
 
-  const handleAddLocalImageFromPanel = useCallback(
-    (imageDataUrl: string, fileName: string) => {
-      if (activeTab === "offline") {
-        setOfflineAssets((prev) => [
-          {
-            id: `asset_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
-            type: "capture",
-            name: fileName,
-            mimeType: "image/jpeg",
-            dataUrl: imageDataUrl,
-            createdAt: new Date().toISOString(),
-            sourceLabel: "现场拍照/上传",
-          },
-          ...prev,
-        ]);
-      } else {
-        setRealtimeState((prev) => ({
-          ...prev,
-          captures: [...prev.captures, { id: `cap_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`, image: imageDataUrl, rect: null }],
-        }));
-      }
-    },
-    [activeTab],
-  );
-
   const handleRestoreHistory = useCallback(
     (item: AnalysisHistoryItem) => {
       resetAnalysisState();
@@ -1107,7 +1082,7 @@ export const AiAnalysisWorkspacePad: React.FC<AiAnalysisWorkspacePadProps> = ({
                   }}
                   type="button"
                   onClick={() => handleGoTo(idx)}
-                  className={`snap-start shrink-0 w-[calc((100%-20px)/3)] min-w-[185px] h-full rounded-xl border p-3 text-left transition-all active:scale-[0.98] flex flex-col justify-between gap-1.5 cursor-pointer ${
+                  className={`snap-start shrink-0 w-[calc((100%-20px)/3)] min-w-[185px] max-w-[calc((100%-20px)/3)] h-full rounded-xl border p-3 text-left overflow-hidden transition-all active:scale-[0.98] flex flex-col justify-between items-stretch gap-1.5 cursor-pointer ${
                     isSelected
                       ? "border-blue-500 bg-gradient-to-b from-blue-950/40 to-slate-900/60 shadow-[0_0_18px_rgba(59,130,246,0.22)] ring-1 ring-blue-500/30"
                       : isPending
@@ -1115,13 +1090,13 @@ export const AiAnalysisWorkspacePad: React.FC<AiAnalysisWorkspacePadProps> = ({
                         : "border-slate-800/80 bg-slate-950/50 hover:border-slate-700 hover:bg-slate-900/70"
                   }`}
                 >
-                  <div className="space-y-1.5 min-w-0">
-                    <div className="flex items-center justify-between gap-1.5">
-                      <div className="flex items-center gap-1.5 min-w-0">
+                  <div className="w-full min-w-0 space-y-1.5 overflow-hidden">
+                    <div className="w-full min-w-0 flex items-center justify-between gap-1.5">
+                      <div className="flex items-center gap-1.5 min-w-0 flex-1 overflow-hidden">
                         <span className="shrink-0">{getTemplateIcon(tmpl.id)}</span>
                         <span
                           title={tmpl.name}
-                          className={`text-[13px] font-bold truncate ${
+                          className={`block min-w-0 flex-1 text-[13px] font-bold truncate ${
                             isSelected
                               ? "text-blue-300"
                               : isPending
@@ -1138,19 +1113,19 @@ export const AiAnalysisWorkspacePad: React.FC<AiAnalysisWorkspacePadProps> = ({
                         <Clock className="h-4 w-4 text-amber-400 shrink-0 animate-pulse" />
                       ) : null}
                     </div>
-                    <p className="text-[11px] text-slate-400 line-clamp-2 leading-relaxed">
+                    <p className="w-full text-[11px] text-slate-400 line-clamp-2 leading-relaxed break-words">
                       {tmpl.description}
                     </p>
                   </div>
 
-                  <div className={`flex items-center justify-between gap-2 pt-1 border-t ${
+                  <div className={`w-full min-w-0 flex items-center justify-between gap-2 pt-1 border-t ${
                     isSelected
                       ? "border-blue-500/20"
                       : isPending
                         ? "border-amber-500/25"
                         : "border-slate-800/60"
                   }`}>
-                    <span className={`truncate text-[10px] px-2 py-0.5 rounded-md max-w-[125px] border ${
+                    <span className={`min-w-0 flex-1 truncate text-[10px] px-2 py-0.5 rounded-md border ${
                       isSelected
                         ? "text-blue-300/90 bg-blue-500/10 border-blue-500/25"
                         : isPending
@@ -1227,7 +1202,6 @@ export const AiAnalysisWorkspacePad: React.FC<AiAnalysisWorkspacePadProps> = ({
           onRestoreHistory={handleRestoreHistory}
           hideHistoryButton={true}
           historyOpenTrigger={historyOpenTrigger}
-          onAddLocalImage={handleAddLocalImageFromPanel}
         />
       </div>
     </div>
