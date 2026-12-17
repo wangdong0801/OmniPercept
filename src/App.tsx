@@ -46,6 +46,30 @@ import { loadHistoryRecords, saveHistoryRecordLocally, deleteHistoryRecordLocall
 // 常用可选模型候选列表（供界面下拉选择与切换）
 const AVAILABLE_MODELS = [
   {
+    id: "qwen4-max",
+    name: "qwen4-max",
+    tag: "最新旗舰多模态",
+    category: "cloud" as const,
+    provider: "qwen" as const,
+    desc: "最新旗舰多模态模型（1M上下文），支持【图像+视频时序帧】深度推理"
+  },
+  {
+    id: "qwen3.8-omni-flash",
+    name: "qwen3.8-omni-flash",
+    tag: "最新全模态",
+    category: "cloud" as const,
+    provider: "qwen" as const,
+    desc: "最新全模态极速版（1M上下文）：支持【视频+图片+音频】多模态联合输入"
+  },
+  {
+    id: "qwen3.8-flash",
+    name: "qwen3.8-flash",
+    tag: "高速多模态",
+    category: "cloud" as const,
+    provider: "qwen" as const,
+    desc: "高性价比高速多模态（1M上下文），支持【图像+视频时序帧】快速分析"
+  },
+  {
     id: "qwen3.7-plus",
     name: "qwen3.7-plus",
     tag: "云端多模态",
@@ -174,15 +198,15 @@ export default function App() {
     return "qwen";
   });
 
-  // 模型选择器状态（默认选中 qwen3.7-plus 云端模型）
+  // 模型选择器状态（默认选中 qwen4-max 云端模型）
   const [showModelDropdown, setShowModelDropdown] = useState<boolean>(false);
   const [currentModelName, setCurrentModelName] = useState<string>(() => {
     const saved = localStorage.getItem("selected_qwen_model") || localStorage.getItem("ai_model_name");
     if (saved) return saved;
-    localStorage.setItem("selected_qwen_model", "qwen3.7-plus");
-    localStorage.setItem("ai_model_name", "qwen3.7-plus");
+    localStorage.setItem("selected_qwen_model", "qwen4-max");
+    localStorage.setItem("ai_model_name", "qwen4-max");
     localStorage.setItem("ai_provider", "qwen");
-    return "qwen3.7-plus";
+    return "qwen4-max";
   });
   const modelDropdownRef = useRef<HTMLDivElement>(null);
 

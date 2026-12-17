@@ -210,7 +210,9 @@ export const RealtimeAnalysisPanel = React.forwardRef<RealtimeAnalysisPanelHandl
   const resizeObserverRef = useRef<ResizeObserver | null>(null);
   const mutationObserverRef = useRef<MutationObserver | null>(null);
   const windowResizeHandlerRef = useRef<(() => void) | null>(null);
+  const fullscreenChangeHandlerRef = useRef<(() => void) | null>(null);
   const resizeTimeoutRef = useRef<any>(null);
+  const fullscreenTimersRef = useRef<number[]>([]);
   const initSeqRef = useRef(0);
   const hasAutoLoadedRef = useRef(false);
 
@@ -691,15 +693,45 @@ export const RealtimeAnalysisPanel = React.forwardRef<RealtimeAnalysisPanelHandl
   }, [deviceList, config, onConfigChange, onConnect, tempToken]);
 
 
-  const syncPlayerSize = (width?: number, height?: number) => {
+  const isPlayerFullscreen = (container: HTMLElement, player: any): boolean => {
+    const fsEl =
+      document.fullscreenElement ||
+      (document as any).webkitFullscreenElement ||
+      (document as any).mozFullScreenElement ||
+      (document as any).msFullscreenElement;
+    if (fsEl && (fsEl === container || container.contains(fsEl) || fsEl.contains(container))) {
+      return true;
+    }
+    if (
+      container.classList.contains("ezplayer-fullscreen") ||
+      container.classList.contains("ezplayer-global-fullscreen")
+    ) {
+      return true;
+    }
+    if (player?.isCurrentFullscreen || player?.isFullscreen) {
+      return true;
+    }
+    return false;
+  };
+
+  const applySmallWindowSize = (width?: number, height?: number) => {
     const container = playerContainerRef.current;
     const player = playerRef.current;
     if (!container || !player) return;
 
-    const rect = container.getBoundingClientRect();
-    const finalWidth = Math.round(width ?? (container.clientWidth > 0 ? container.clientWidth : rect.width) ?? 0);
+    // 全屏状态下不要将全屏像素尺寸写回容器内联样式，避免退出全屏后无法缩放回小窗口
+    if (isPlayerFullscreen(container, player)) {
+      return;
+    }
+
+    // 始终以父容器尺寸为准，避免读取到 EZUIKit 写在 container 上残留的旧像素宽高
+    const measureTarget = container.parentElement || container;
+    const rect = measureTarget.getBoundingClientRect();
+    const finalWidth = Math.round(
+      width ?? (measureTarget.clientWidth > 0 ? measureTarget.clientWidth : rect.width) ?? 0
+    );
     const finalHeight = Math.round(
-      height ?? (container.clientHeight > 0 ? container.clientHeight : rect.height) ?? 0
+      height ?? (measureTarget.clientHeight > 0 ? measureTarget.clientHeight : rect.height) ?? 0
     );
 
     if (!finalWidth || !finalHeight || finalWidth <= 0 || finalHeight <= 0) {
@@ -707,34 +739,50 @@ export const RealtimeAnalysisPanel = React.forwardRef<RealtimeAnalysisPanelHandl
     }
 
     try {
-      // 强化容器样式 (参考适配方案)
-      container.style.setProperty("position", "relative", "important");
-      container.style.setProperty("width", "100%", "important");
-      container.style.setProperty("height", "100%", "important");
-
       // 尝试调用 SDK 自身的 reSize 方法
       if (typeof (player as any).reSize === 'function') {
         (player as any).reSize(finalWidth, finalHeight);
       } else if (typeof (player as any).resize === 'function') {
         (player as any).resize(finalWidth, finalHeight);
       }
+
+      // 还原为自适应百分比，防止 EZUIKit.reSize 留下的固定 px 宽高在退出全屏后锁死容器尺寸
+      container.style.position = "relative";
+      container.style.width = "100%";
+      container.style.height = "100%";
+
+      // 同步底层 WASM 画布尺寸，防止退出全屏后画布停留在 1920x1080
+      const dpr = (player as any).dpr || window.devicePixelRatio || 1;
+      const wasmplayer = (player as any).jSPlugin?.player?.wasmplayer;
+      if (typeof wasmplayer?.JSPlayM4_SetCanvasSize === "function") {
+        wasmplayer.JSPlayM4_SetCanvasSize(Math.round(finalWidth * dpr), Math.round(finalHeight * dpr));
+      }
     } catch (e) {
       console.error("[RealtimePanel] syncPlayerSize error:", e);
     }
+  };
 
-    // 防抖补偿：应对复杂的布局抖动
+  const syncPlayerSize = (width?: number, height?: number) => {
+    applySmallWindowSize(width, height);
+
+    // 防抖补偿：应对复杂的布局抖动（重新测量，不复用可能过期的尺寸）
     if (resizeTimeoutRef.current) {
       clearTimeout(resizeTimeoutRef.current);
     }
     resizeTimeoutRef.current = setTimeout(() => {
-      const p = playerRef.current;
-      if (p) {
-        try {
-          if (typeof (p as any).reSize === 'function') (p as any).reSize(finalWidth, finalHeight);
-          else if (typeof (p as any).resize === 'function') (p as any).resize(finalWidth, finalHeight);
-        } catch { }
-      }
+      applySmallWindowSize();
     }, 150);
+  };
+
+  const scheduleFullscreenExitSync = () => {
+    fullscreenTimersRef.current.forEach((t) => window.clearTimeout(t));
+    fullscreenTimersRef.current = [];
+    applySmallWindowSize();
+    window.requestAnimationFrame(() => applySmallWindowSize());
+    fullscreenTimersRef.current.push(
+      window.setTimeout(() => applySmallWindowSize(), 120),
+      window.setTimeout(() => applySmallWindowSize(), 350),
+    );
   };
 
   const destroyPlayer = () => {
@@ -742,6 +790,12 @@ export const RealtimeAnalysisPanel = React.forwardRef<RealtimeAnalysisPanelHandl
     mutationObserverRef.current?.disconnect();
     resizeObserverRef.current = null;
     mutationObserverRef.current = null;
+
+    if (fullscreenChangeHandlerRef.current) {
+      document.removeEventListener("fullscreenchange", fullscreenChangeHandlerRef.current);
+      document.removeEventListener("webkitfullscreenchange", fullscreenChangeHandlerRef.current);
+      fullscreenChangeHandlerRef.current = null;
+    }
 
     if (windowResizeHandlerRef.current) {
       window.removeEventListener("resize", windowResizeHandlerRef.current);
@@ -752,6 +806,9 @@ export const RealtimeAnalysisPanel = React.forwardRef<RealtimeAnalysisPanelHandl
       clearTimeout(resizeTimeoutRef.current);
       resizeTimeoutRef.current = null;
     }
+
+    fullscreenTimersRef.current.forEach((t) => window.clearTimeout(t));
+    fullscreenTimersRef.current = [];
 
     const player = playerRef.current;
     if (!player) return;
@@ -814,6 +871,9 @@ export const RealtimeAnalysisPanel = React.forwardRef<RealtimeAnalysisPanelHandl
           template,
           plugin: ["talk", "ptz"], // 启用对讲和云台控制
           autoplay: true,
+          muted: true,
+          audio: false,
+          volumeOptions: { muted: true },
           useWebCodecs: false,
           scaleMode: 1, // 比例缩放
           showPt: true, // 显示云台控制
@@ -871,9 +931,34 @@ export const RealtimeAnalysisPanel = React.forwardRef<RealtimeAnalysisPanelHandl
         }
         resizeObserverRef.current = resizeObserver;
 
-        const mutationObserver = new MutationObserver(() => syncPlayerSize());
+        const mutationObserver = new MutationObserver(() => {
+          window.requestAnimationFrame(() => syncPlayerSize());
+        });
         mutationObserver.observe(container, { childList: true, subtree: true });
         mutationObserverRef.current = mutationObserver;
+
+        const handleFullscreenChange = () => {
+          const c = playerContainerRef.current;
+          const p = playerRef.current;
+          if (!c || !p) return;
+          if (!isPlayerFullscreen(c, p)) {
+            scheduleFullscreenExitSync();
+          }
+        };
+        document.addEventListener("fullscreenchange", handleFullscreenChange);
+        document.addEventListener("webkitfullscreenchange", handleFullscreenChange);
+        fullscreenChangeHandlerRef.current = handleFullscreenChange;
+
+        try {
+          (player as any).on?.("fullscreenChange", (evt: any) => {
+            if (!evt?.isCurrentFullscreen && !evt?.isFullscreen) {
+              scheduleFullscreenExitSync();
+            }
+          });
+          (player as any).on?.("exitFullscreen", () => {
+            scheduleFullscreenExitSync();
+          });
+        } catch { }
 
         const handleWindowResize = () => syncPlayerSize();
         window.addEventListener("resize", handleWindowResize);

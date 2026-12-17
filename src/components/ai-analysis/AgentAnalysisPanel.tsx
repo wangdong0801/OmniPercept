@@ -985,10 +985,11 @@ export const buildGeminiPrompt = (templateId: string): string => {
     prompt += `\n【研判原则（必须严格遵守）】
 1. **实事求是原则**：必须完全基于用户提供的实际画面（或视频切片帧）、音频内容进行客观研判！画面/音频中真实出现什么就分析什么。如果画面是白墙、普通房间、未包含违规隐患的正常通道，请如实输出正常或未见异常，严禁凭空捏造未在画面中出现的木托盘、烟雾、人员未戴安全帽或设备损坏等虚假隐患！
 2. **步骤与结论一致性**：推演步骤必须与画面事实及最终结论完全吻合，不得前后矛盾。
+3. **全程中文思考与输出原则**：你的内部深度思考过程（Thinking/Reasoning）以及最终输出的全部内容都**必须严格全程使用简体中文**，严禁使用英文进行思考、分析或描述。
 
 【响应格式要求】
 请严格按照以下步骤进行分析：
-1. 首先进行内部深度思考和步骤研判。
+1. 首先**全程使用简体中文**进行内部深度思考和步骤研判（严禁输出英文思考过程）。
 2. **关键步骤**：在完成所有思考后，输出一个绝对唯一的分隔符：---
 3. **最终结论**：在分隔符 --- 之后，**只允许**输出一个合法的 JSON 对象。
 
@@ -1540,13 +1541,13 @@ export const AgentAnalysisPanel = React.forwardRef<AgentAnalysisPanelHandle, Age
   }, [isThinking, dynamicThinkingLogs, thinkingStep, isThoughtExpanded]);
 
   const [selectedModelName, setSelectedModelName] = useState<string>(
-    () => localStorage.getItem("selected_qwen_model") || localStorage.getItem("ai_model_name") || "qwen3.7-plus"
+    () => localStorage.getItem("selected_qwen_model") || localStorage.getItem("ai_model_name") || "qwen4-max"
   );
 
   useEffect(() => {
     const syncModel = (e?: Event) => {
       const customDetail = (e as CustomEvent<string> | undefined)?.detail;
-      const next = customDetail || localStorage.getItem("selected_qwen_model") || localStorage.getItem("ai_model_name") || "qwen3.7-plus";
+      const next = customDetail || localStorage.getItem("selected_qwen_model") || localStorage.getItem("ai_model_name") || "qwen4-max";
       setSelectedModelName(next);
     };
     window.addEventListener("ai-model-changed", syncModel);
@@ -1593,7 +1594,7 @@ export const AgentAnalysisPanel = React.forwardRef<AgentAnalysisPanelHandle, Age
       return {
         severity: hasDocument ? "warning" : "error",
         message: `当前模型 ${selectedModelName} 为纯文本模型，不支持图片/视频/音频分析${hasDocument ? "，仅支持文档核验" : ""}。`,
-        recommendedModel: hasAudio ? "qwen3.5-omni-plus" : "qwen3.7-plus",
+        recommendedModel: hasAudio ? "qwen3.8-omni-flash" : "qwen4-max",
       };
     }
 
@@ -1602,13 +1603,13 @@ export const AgentAnalysisPanel = React.forwardRef<AgentAnalysisPanelHandle, Age
         return {
           severity: "error",
           message: `当前模型 ${selectedModelName} 不支持音频分析，无法直接启动研判。`,
-          recommendedModel: "qwen3.5-omni-plus",
+          recommendedModel: "qwen3.8-omni-flash",
         };
       }
       return {
         severity: "warning",
         message: `当前模型 ${selectedModelName} 不支持音频分析，音频素材将被自动忽略（仅分析图片/视频）。`,
-        recommendedModel: "qwen3.5-omni-plus",
+        recommendedModel: "qwen3.8-omni-flash",
       };
     }
 
@@ -1616,7 +1617,7 @@ export const AgentAnalysisPanel = React.forwardRef<AgentAnalysisPanelHandle, Age
       return {
         severity: "warning",
         message: `当前模型 ${selectedModelName} 单次仅支持单一模态，混传时仅分析优先素材（视频 > 图片 > 音频）。`,
-        recommendedModel: "qwen3.5-omni-plus",
+        recommendedModel: "qwen3.8-omni-flash",
       };
     }
 
@@ -2397,11 +2398,14 @@ export const AgentAnalysisPanel = React.forwardRef<AgentAnalysisPanelHandle, Age
       const rawApiKey = localStorage.getItem("qwen_api_key") || "sk-ws-H.EDYRHDL.Se7K.MEUCIQD6kcSRZe-h1F43m7lJMhaDw8LL_LGg1pxIOXQwvyLdYwIgAz6HRcYN3qHW31nwX-wUdi961QejFMdXgzaZjqbsHWs";
       const apiKey = rawApiKey.trim();
 
-      // 动态读取当前选中的推理大模型（默认 qwen3-vl:8b）
-      const selectedModel = localStorage.getItem("selected_qwen_model") || "qwen3-vl:8b";
+      // 动态读取当前选中的推理大模型（默认 qwen4-max）
+      const selectedModel = localStorage.getItem("selected_qwen_model") || "qwen4-max";
       const storedProvider = localStorage.getItem("ai_provider");
       const isOmniModel = selectedModel.toLowerCase().includes("omni");
-      const isQwenCloud = storedProvider === "qwen" || isOmniModel || selectedModel === "qwen3.7-plus";
+      const isQwenCloud =
+        storedProvider === "qwen" ||
+        isOmniModel ||
+        (selectedModel.toLowerCase().startsWith("qwen") && !selectedModel.includes(":"));
       const isOllama = !isQwenCloud;
 
       let baseUrl = "https://dashscope.aliyuncs.com/compatible-mode/v1/chat/completions";
@@ -2601,14 +2605,18 @@ export const AgentAnalysisPanel = React.forwardRef<AgentAnalysisPanelHandle, Age
       if (hasMedia) {
         contentPayload.unshift({
           type: "text",
-          text: "本次分析提供了现场图像、视频时序切片或声音等多模态素材，请结合所有视听特征进行全方位深度结构化研判。"
+          text: "本次分析提供了现场图像、视频时序切片或声音等多模态素材，请结合所有视听特征进行全方位深度结构化研判。注意：你的内部深度思考过程与最终输出均必须全程使用简体中文，禁止使用英文思考。"
         });
       } else if (supportsThinking) {
-        contentPayload.unshift({ type: "text", text: "思考输出的文字不要超过100字，思考过程控制在5秒以内。" });
+        contentPayload.unshift({ type: "text", text: "思考输出的文字不要超过100字，思考过程控制在5秒以内，且必须全程使用简体中文思考。" });
       }
 
-      // Prepare messages
+      // Prepare messages（注入 system 角色，强制深度思考与最终输出均全程使用简体中文）
       const messages = [
+        {
+          role: "system",
+          content: "你是一名专业的中文工业巡检与多模态视觉分析专家。无论是否开启深度思考（Thinking/Reasoning），你的全部内部思考推理过程以及最终输出内容都必须严格全程使用简体中文，严禁使用英文进行思考或描述。"
+        },
         {
           role: "user",
           content: contentPayload
@@ -3485,17 +3493,15 @@ export const AgentAnalysisPanel = React.forwardRef<AgentAnalysisPanelHandle, Age
         {/* 模型与素材模态兼容性提示 */}
         {modalityWarning && (
           <div
-            className={`mb-2.5 flex items-start justify-between gap-2 rounded-xl border px-3 py-2 text-[11px] leading-relaxed ${
-              modalityWarning.severity === "error"
+            className={`mb-2.5 flex items-start justify-between gap-2 rounded-xl border px-3 py-2 text-[11px] leading-relaxed ${modalityWarning.severity === "error"
                 ? "border-rose-500/40 bg-rose-950/35 text-rose-200"
                 : "border-amber-500/40 bg-amber-950/30 text-amber-200"
-            }`}
+              }`}
           >
             <div className="flex items-start gap-2 min-w-0">
               <AlertTriangle
-                className={`h-3.5 w-3.5 shrink-0 mt-0.5 ${
-                  modalityWarning.severity === "error" ? "text-rose-400" : "text-amber-400"
-                }`}
+                className={`h-3.5 w-3.5 shrink-0 mt-0.5 ${modalityWarning.severity === "error" ? "text-rose-400" : "text-amber-400"
+                  }`}
               />
               <span>{modalityWarning.message}</span>
             </div>
