@@ -4,7 +4,7 @@ import { EZUIKitPlayer } from "ezuikit-js";
 import { AnimatePresence, motion } from "motion/react";
 import { AiWorkspaceTab, RealtimeStreamConfig, RecordingConfig, RecordingTask } from "../../types";
 import { RecordingConfigModal } from "./RecordingConfigModal";
-import { getEzvizDevices, getEzvizToken } from "../../utils/ezvizService";
+import { DEFAULT_EZVIZ_APP_KEY, DEFAULT_EZVIZ_APP_SECRET, getEzvizDevices, getEzvizToken } from "../../utils/ezvizService";
 
 const DEFAULT_STREAM_URL = "ezopen://open.ys7.com/GG1317579/1.hd.live";
 
@@ -210,7 +210,9 @@ export const RealtimeAnalysisPanel = React.forwardRef<RealtimeAnalysisPanelHandl
   const resizeObserverRef = useRef<ResizeObserver | null>(null);
   const mutationObserverRef = useRef<MutationObserver | null>(null);
   const windowResizeHandlerRef = useRef<(() => void) | null>(null);
+  const fullscreenChangeHandlerRef = useRef<(() => void) | null>(null);
   const resizeTimeoutRef = useRef<any>(null);
+  const fullscreenTimersRef = useRef<number[]>([]);
   const initSeqRef = useRef(0);
   const hasAutoLoadedRef = useRef(false);
 
@@ -562,8 +564,8 @@ export const RealtimeAnalysisPanel = React.forwardRef<RealtimeAnalysisPanelHandl
 
   const [tempUrl, setTempUrl] = useState(config.streamUrl);
   const [tempToken, setTempToken] = useState(config.accessToken);
-  const [ezvizAppKey, setEzvizAppKey] = useState(localStorage.getItem("EZVIZ_APP_KEY") || process.env.EZVIZ_APP_KEY || "99020de0babb4e26aa9d574b500c5d19");
-  const [ezvizAppSecret, setEzvizAppSecret] = useState(localStorage.getItem("EZVIZ_APP_SECRET") || process.env.EZVIZ_APP_SECRET || "bebbd9a30e81e9e62865bc2b7fdff04c");
+  const [ezvizAppKey, setEzvizAppKey] = useState(localStorage.getItem("EZVIZ_APP_KEY")?.trim() || process.env.EZVIZ_APP_KEY || DEFAULT_EZVIZ_APP_KEY);
+  const [ezvizAppSecret, setEzvizAppSecret] = useState(localStorage.getItem("EZVIZ_APP_SECRET")?.trim() || process.env.EZVIZ_APP_SECRET || DEFAULT_EZVIZ_APP_SECRET);
   const [isFetchingToken, setIsFetchingToken] = useState(false);
   const [lastSavedAt, setLastSavedAt] = useState<string>("");
   const [showSettings, setShowSettings] = useState(false);
@@ -579,6 +581,14 @@ export const RealtimeAnalysisPanel = React.forwardRef<RealtimeAnalysisPanelHandl
     setTempToken(config.accessToken);
   }, [config.streamUrl, config.accessToken]);
 
+  const mapOnlineDevices = (devices: any[]): EzvizDevice[] =>
+    devices
+      .filter((item: any) => item.status === 1)
+      .map((item: any) => ({
+        label: item.deviceName || item.name || item.deviceSerial || "未知设备",
+        value: item.url || item.liveUrl || `ezopen://open.ys7.com/${item.deviceSerial || item.serial}/${item.channelNo || 1}.hd.live`,
+      }));
+
   const fetchDeviceList = useCallback(async (token: string) => {
     if (!token || token.length < 20) return;
     setIsFetchingDevices(true);
@@ -587,32 +597,45 @@ export const RealtimeAnalysisPanel = React.forwardRef<RealtimeAnalysisPanelHandl
       const devices = await getEzvizDevices(token);
       console.log("[RealtimePanel] Device list data:", devices);
 
-      if (devices && devices.length > 0) {
-        const list = devices
-          .filter((item: any) => item.status === 1)
-          .map((item: any) => ({
-            label: item.deviceName || item.name || item.deviceSerial || "未知设备",
-            value: item.url || item.liveUrl || `ezopen://open.ys7.com/${item.deviceSerial || item.serial}/${item.channelNo || 1}.hd.live`,
-          }));
-        console.log("[RealtimePanel] Processed device list:", list);
-        setDeviceList(list);
-      } else {
-        console.warn("[RealtimePanel] No devices found or empty response:", devices);
-        // Fallback if no devices returned
-        const mockDevices: EzvizDevice[] = [
-          {
-            label: "1号监控点-核心区 (模拟)",
-            value: "ezopen://open.ys7.com/GG1317579/1.hd.live",
-          },
-          {
-            label: "2号监控点-外围防护 (模拟)",
-            value: "ezopen://open.ys7.com/GG1317580/1.hd.live",
-          },
-        ];
-        setDeviceList(mockDevices);
+      const onlineList = Array.isArray(devices) ? mapOnlineDevices(devices) : [];
+      if (onlineList.length > 0) {
+        console.log("[RealtimePanel] Processed device list:", onlineList);
+        setDeviceList(onlineList);
+        return;
       }
+
+      console.warn("[RealtimePanel] No devices found or empty response:", devices);
+      // Fallback if no devices returned
+      const mockDevices: EzvizDevice[] = [
+        {
+          label: "1号监控点-核心区 (模拟)",
+          value: "ezopen://open.ys7.com/GG1317579/1.hd.live",
+        },
+        {
+          label: "2号监控点-外围防护 (模拟)",
+          value: "ezopen://open.ys7.com/GG1317580/1.hd.live",
+        },
+      ];
+      setDeviceList(mockDevices);
     } catch (err: any) {
-      console.warn("[RealtimePanel] Failed to fetch device list from EZVIZ API (credentials might be invalid or expired):", err.message || err);
+      console.warn("[RealtimePanel] Failed to fetch device list with current token, trying token refresh:", err.message || err);
+      // Token 可能已过期，尝试自动刷新一次 Token 后重试拉取在线设备
+      if (ezvizAppKey && ezvizAppSecret) {
+        try {
+          const tokenData = await getEzvizToken(ezvizAppKey, ezvizAppSecret);
+          if (tokenData?.accessToken) {
+            setTempToken(tokenData.accessToken);
+            const retryDevices = await getEzvizDevices(tokenData.accessToken);
+            const retryOnlineList = Array.isArray(retryDevices) ? mapOnlineDevices(retryDevices) : [];
+            if (retryOnlineList.length > 0) {
+              setDeviceList(retryOnlineList);
+              return;
+            }
+          }
+        } catch (refreshErr: any) {
+          console.warn("[RealtimePanel] Token refresh & retry failed:", refreshErr?.message || refreshErr);
+        }
+      }
       // Fallback to mock device list so the application remains fully testable and functional!
       const mockDevices: EzvizDevice[] = [
         {
@@ -629,7 +652,7 @@ export const RealtimeAnalysisPanel = React.forwardRef<RealtimeAnalysisPanelHandl
     } finally {
       setIsFetchingDevices(false);
     }
-  }, []); // 移除了 tempUrl 依赖，解决循环刷新问题
+  }, [ezvizAppKey, ezvizAppSecret]); // 移除了 tempUrl 依赖，解决循环刷新问题
 
   useEffect(() => {
     if (tempToken && tempToken.length > 20) {
@@ -691,15 +714,45 @@ export const RealtimeAnalysisPanel = React.forwardRef<RealtimeAnalysisPanelHandl
   }, [deviceList, config, onConfigChange, onConnect, tempToken]);
 
 
-  const syncPlayerSize = (width?: number, height?: number) => {
+  const isPlayerFullscreen = (container: HTMLElement, player: any): boolean => {
+    const fsEl =
+      document.fullscreenElement ||
+      (document as any).webkitFullscreenElement ||
+      (document as any).mozFullScreenElement ||
+      (document as any).msFullscreenElement;
+    if (fsEl && (fsEl === container || container.contains(fsEl) || fsEl.contains(container))) {
+      return true;
+    }
+    if (
+      container.classList.contains("ezplayer-fullscreen") ||
+      container.classList.contains("ezplayer-global-fullscreen")
+    ) {
+      return true;
+    }
+    if (player?.isCurrentFullscreen || player?.isFullscreen) {
+      return true;
+    }
+    return false;
+  };
+
+  const applySmallWindowSize = (width?: number, height?: number) => {
     const container = playerContainerRef.current;
     const player = playerRef.current;
     if (!container || !player) return;
 
-    const rect = container.getBoundingClientRect();
-    const finalWidth = Math.round(width ?? (container.clientWidth > 0 ? container.clientWidth : rect.width) ?? 0);
+    // 全屏状态下不要将全屏像素尺寸写回容器内联样式，避免退出全屏后无法缩放回小窗口
+    if (isPlayerFullscreen(container, player)) {
+      return;
+    }
+
+    // 始终以父容器尺寸为准，避免读取到 EZUIKit 写在 container 上残留的旧像素宽高
+    const measureTarget = container.parentElement || container;
+    const rect = measureTarget.getBoundingClientRect();
+    const finalWidth = Math.round(
+      width ?? (measureTarget.clientWidth > 0 ? measureTarget.clientWidth : rect.width) ?? 0
+    );
     const finalHeight = Math.round(
-      height ?? (container.clientHeight > 0 ? container.clientHeight : rect.height) ?? 0
+      height ?? (measureTarget.clientHeight > 0 ? measureTarget.clientHeight : rect.height) ?? 0
     );
 
     if (!finalWidth || !finalHeight || finalWidth <= 0 || finalHeight <= 0) {
@@ -707,34 +760,50 @@ export const RealtimeAnalysisPanel = React.forwardRef<RealtimeAnalysisPanelHandl
     }
 
     try {
-      // 强化容器样式 (参考适配方案)
-      container.style.setProperty("position", "relative", "important");
-      container.style.setProperty("width", "100%", "important");
-      container.style.setProperty("height", "100%", "important");
-
       // 尝试调用 SDK 自身的 reSize 方法
       if (typeof (player as any).reSize === 'function') {
         (player as any).reSize(finalWidth, finalHeight);
       } else if (typeof (player as any).resize === 'function') {
         (player as any).resize(finalWidth, finalHeight);
       }
+
+      // 还原为自适应百分比，防止 EZUIKit.reSize 留下的固定 px 宽高在退出全屏后锁死容器尺寸
+      container.style.position = "relative";
+      container.style.width = "100%";
+      container.style.height = "100%";
+
+      // 同步底层 WASM 画布尺寸，防止退出全屏后画布停留在 1920x1080
+      const dpr = (player as any).dpr || window.devicePixelRatio || 1;
+      const wasmplayer = (player as any).jSPlugin?.player?.wasmplayer;
+      if (typeof wasmplayer?.JSPlayM4_SetCanvasSize === "function") {
+        wasmplayer.JSPlayM4_SetCanvasSize(Math.round(finalWidth * dpr), Math.round(finalHeight * dpr));
+      }
     } catch (e) {
       console.error("[RealtimePanel] syncPlayerSize error:", e);
     }
+  };
 
-    // 防抖补偿：应对复杂的布局抖动
+  const syncPlayerSize = (width?: number, height?: number) => {
+    applySmallWindowSize(width, height);
+
+    // 防抖补偿：应对复杂的布局抖动（重新测量，不复用可能过期的尺寸）
     if (resizeTimeoutRef.current) {
       clearTimeout(resizeTimeoutRef.current);
     }
     resizeTimeoutRef.current = setTimeout(() => {
-      const p = playerRef.current;
-      if (p) {
-        try {
-          if (typeof (p as any).reSize === 'function') (p as any).reSize(finalWidth, finalHeight);
-          else if (typeof (p as any).resize === 'function') (p as any).resize(finalWidth, finalHeight);
-        } catch { }
-      }
+      applySmallWindowSize();
     }, 150);
+  };
+
+  const scheduleFullscreenExitSync = () => {
+    fullscreenTimersRef.current.forEach((t) => window.clearTimeout(t));
+    fullscreenTimersRef.current = [];
+    applySmallWindowSize();
+    window.requestAnimationFrame(() => applySmallWindowSize());
+    fullscreenTimersRef.current.push(
+      window.setTimeout(() => applySmallWindowSize(), 120),
+      window.setTimeout(() => applySmallWindowSize(), 350),
+    );
   };
 
   const destroyPlayer = () => {
@@ -742,6 +811,12 @@ export const RealtimeAnalysisPanel = React.forwardRef<RealtimeAnalysisPanelHandl
     mutationObserverRef.current?.disconnect();
     resizeObserverRef.current = null;
     mutationObserverRef.current = null;
+
+    if (fullscreenChangeHandlerRef.current) {
+      document.removeEventListener("fullscreenchange", fullscreenChangeHandlerRef.current);
+      document.removeEventListener("webkitfullscreenchange", fullscreenChangeHandlerRef.current);
+      fullscreenChangeHandlerRef.current = null;
+    }
 
     if (windowResizeHandlerRef.current) {
       window.removeEventListener("resize", windowResizeHandlerRef.current);
@@ -752,6 +827,9 @@ export const RealtimeAnalysisPanel = React.forwardRef<RealtimeAnalysisPanelHandl
       clearTimeout(resizeTimeoutRef.current);
       resizeTimeoutRef.current = null;
     }
+
+    fullscreenTimersRef.current.forEach((t) => window.clearTimeout(t));
+    fullscreenTimersRef.current = [];
 
     const player = playerRef.current;
     if (!player) return;
@@ -814,6 +892,9 @@ export const RealtimeAnalysisPanel = React.forwardRef<RealtimeAnalysisPanelHandl
           template,
           plugin: ["talk", "ptz"], // 启用对讲和云台控制
           autoplay: true,
+          muted: true,
+          audio: false,
+          volumeOptions: { muted: true },
           useWebCodecs: false,
           scaleMode: 1, // 比例缩放
           showPt: true, // 显示云台控制
@@ -871,9 +952,34 @@ export const RealtimeAnalysisPanel = React.forwardRef<RealtimeAnalysisPanelHandl
         }
         resizeObserverRef.current = resizeObserver;
 
-        const mutationObserver = new MutationObserver(() => syncPlayerSize());
+        const mutationObserver = new MutationObserver(() => {
+          window.requestAnimationFrame(() => syncPlayerSize());
+        });
         mutationObserver.observe(container, { childList: true, subtree: true });
         mutationObserverRef.current = mutationObserver;
+
+        const handleFullscreenChange = () => {
+          const c = playerContainerRef.current;
+          const p = playerRef.current;
+          if (!c || !p) return;
+          if (!isPlayerFullscreen(c, p)) {
+            scheduleFullscreenExitSync();
+          }
+        };
+        document.addEventListener("fullscreenchange", handleFullscreenChange);
+        document.addEventListener("webkitfullscreenchange", handleFullscreenChange);
+        fullscreenChangeHandlerRef.current = handleFullscreenChange;
+
+        try {
+          (player as any).on?.("fullscreenChange", (evt: any) => {
+            if (!evt?.isCurrentFullscreen && !evt?.isFullscreen) {
+              scheduleFullscreenExitSync();
+            }
+          });
+          (player as any).on?.("exitFullscreen", () => {
+            scheduleFullscreenExitSync();
+          });
+        } catch { }
 
         const handleWindowResize = () => syncPlayerSize();
         window.addEventListener("resize", handleWindowResize);

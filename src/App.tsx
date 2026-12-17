@@ -44,6 +44,38 @@ import { loadHistoryRecords, saveHistoryRecordLocally, deleteHistoryRecordLocall
 // 常用可选模型候选列表（供界面下拉选择与切换）
 const AVAILABLE_MODELS = [
   {
+    id: "qwen4-max",
+    name: "qwen4-max",
+    tag: "最新旗舰多模态",
+    category: "cloud" as const,
+    provider: "qwen" as const,
+    desc: "最新旗舰多模态模型（1M上下文），支持【图像+视频时序帧】深度推理"
+  },
+  {
+    id: "qwen3.8-omni-flash",
+    name: "qwen3.8-omni-flash",
+    tag: "最新全模态",
+    category: "cloud" as const,
+    provider: "qwen" as const,
+    desc: "最新全模态极速版（1M上下文）：支持【视频+图片+音频】多模态联合输入"
+  },
+  {
+    id: "qwen3.8-flash",
+    name: "qwen3.8-flash",
+    tag: "高速多模态",
+    category: "cloud" as const,
+    provider: "qwen" as const,
+    desc: "高性价比高速多模态（1M上下文），支持【图像+视频时序帧】快速分析"
+  },
+  {
+    id: "qwen3.7-plus",
+    name: "qwen3.7-plus",
+    tag: "云端多模态",
+    category: "cloud" as const,
+    provider: "qwen" as const,
+    desc: "云端旗舰视觉模型，支持【图像+视频时序帧】分析"
+  },
+  {
     id: "qwen3.5-omni-plus",
     name: "qwen3.5-omni-plus",
     tag: "新一代全模态",
@@ -58,14 +90,6 @@ const AVAILABLE_MODELS = [
     category: "cloud" as const,
     provider: "qwen" as const,
     desc: "低延迟极速：单次仅支持单一模态（单视频或单图，不可图视混传）"
-  },
-  {
-    id: "qwen3.7-plus",
-    name: "qwen3.7-plus",
-    tag: "云端多模态",
-    category: "cloud" as const,
-    provider: "qwen" as const,
-    desc: "云端旗舰视觉模型，支持【图像+视频时序帧】分析"
   },
   {
     id: "qwen3-vl:8b",
@@ -150,10 +174,15 @@ export default function App() {
     return "qwen";
   });
 
-  // 模型选择器状态
+  // 模型选择器状态（默认选中 qwen4-max 云端模型）
   const [showModelDropdown, setShowModelDropdown] = useState<boolean>(false);
   const [currentModelName, setCurrentModelName] = useState<string>(() => {
-    return localStorage.getItem("selected_qwen_model") || localStorage.getItem("ai_model_name") || "qwen3-vl:8b";
+    const saved = localStorage.getItem("selected_qwen_model") || localStorage.getItem("ai_model_name");
+    if (saved) return saved;
+    localStorage.setItem("selected_qwen_model", "qwen4-max");
+    localStorage.setItem("ai_model_name", "qwen4-max");
+    localStorage.setItem("ai_provider", "qwen");
+    return "qwen4-max";
   });
   const modelDropdownRef = useRef<HTMLDivElement>(null);
 
@@ -250,6 +279,7 @@ export default function App() {
     setCurrentModelName(modelId);
     setAiMode("qwen");
     setShowModelDropdown(false);
+    window.dispatchEvent(new CustomEvent("ai-model-changed", { detail: modelId }));
   };
 
   // 点击外部关闭下拉菜单
@@ -266,6 +296,18 @@ export default function App() {
   const [hasActiveTask, setHasActiveTask] = useState<boolean>(() => {
     return !!localStorage.getItem("active_recording_task");
   });
+
+  // 允许子组件（如模型模态不兼容提示条）一键请求切换模型
+  useEffect(() => {
+    const handleSwitchModelRequest = (e: Event) => {
+      const modelId = (e as CustomEvent<string>).detail;
+      if (modelId) {
+        selectModel(modelId);
+      }
+    };
+    window.addEventListener("request-switch-model", handleSwitchModelRequest);
+    return () => window.removeEventListener("request-switch-model", handleSwitchModelRequest);
+  }, [hasActiveTask, localIp, localPort]);
 
   useEffect(() => {
     localStorage.setItem("ultron_ai_mode_v2", aiMode);
@@ -593,8 +635,51 @@ export default function App() {
                 </div>
 
                 <div className="max-h-80 overflow-y-auto space-y-2.5 pr-0.5 custom-scrollbar">
-                  {/* 1. 本地模型分组 */}
+                  {/* 1. 云端大模型分组 */}
                   <div className="space-y-1">
+                    <div className="flex items-center justify-between px-2 py-1 text-[10px] font-bold text-sky-400 bg-sky-950/40 rounded border border-sky-800/30">
+                      <span className="flex items-center gap-1.5">
+                        <Cloud className="w-3 h-3 text-sky-400" />
+                        云端大模型 (DashScope API)
+                      </span>
+                      <span className="text-[9px] text-sky-300/80 font-normal">多模态旗舰</span>
+                    </div>
+
+                    {AVAILABLE_MODELS.filter(m => m.category === "cloud").map((m) => (
+                      <div
+                        key={m.id}
+                        onClick={() => selectModel(m.id)}
+                        className={`p-2 rounded-lg transition-all cursor-pointer flex items-start justify-between gap-2 border ${currentModelName === m.id
+                          ? "bg-purple-600/20 border-purple-500/50 text-white shadow-xs"
+                          : "hover:bg-slate-800/80 border-transparent text-slate-300"
+                          }`}
+                      >
+                        <div className="flex items-start gap-2 min-w-0 flex-1">
+                          <Cloud
+                            className={`w-4 h-4 shrink-0 mt-0.5 ${currentModelName === m.id ? "text-purple-400" : "text-sky-400"
+                              }`}
+                          />
+                          <div className="flex flex-col min-w-0 flex-1">
+                            <div className="flex items-center gap-1.5 flex-wrap">
+                              <span
+                                className={`text-xs font-medium font-mono ${currentModelName === m.id ? "text-purple-300 font-bold" : ""
+                                  }`}
+                              >
+                                {m.name}
+                              </span>
+                            </div>
+                            <span className="text-[10px] text-slate-400 leading-relaxed mt-0.5 break-words block">{m.desc}</span>
+                          </div>
+                        </div>
+                        {currentModelName === m.id && (
+                          <Check className="w-4 h-4 text-purple-400 shrink-0 mt-0.5" />
+                        )}
+                      </div>
+                    ))}
+                  </div>
+
+                  {/* 2. 本地模型分组 */}
+                  <div className="space-y-1 pt-1.5 border-t border-slate-700/60">
                     <div className="flex items-center justify-between px-2 py-1 text-[10px] font-bold text-emerald-400 bg-emerald-950/40 rounded border border-emerald-800/30">
                       <span className="flex items-center gap-1.5 shrink-0">
                         <Cpu className="w-3 h-3 text-emerald-400" />
@@ -641,61 +726,6 @@ export default function App() {
                               >
                                 {m.name}
                               </span>
-                              {/* <span className={`text-[9px] px-1.5 py-0.2 rounded font-medium ${m.id.includes("vl")
-                                ? "bg-emerald-500/20 text-emerald-300 border border-emerald-500/30"
-                                : "bg-slate-700/60 text-slate-400 border border-slate-600/50"
-                                }`}>
-                                {m.tag}
-                              </span> */}
-                            </div>
-                            <span className="text-[10px] text-slate-400 leading-relaxed mt-0.5 break-words block">{m.desc}</span>
-                          </div>
-                        </div>
-                        {currentModelName === m.id && (
-                          <Check className="w-4 h-4 text-purple-400 shrink-0 mt-0.5" />
-                        )}
-                      </div>
-                    ))}
-                  </div>
-
-                  {/* 2. 云端大模型分组 */}
-                  <div className="space-y-1 pt-1.5 border-t border-slate-700/60">
-                    <div className="flex items-center justify-between px-2 py-1 text-[10px] font-bold text-sky-400 bg-sky-950/40 rounded border border-sky-800/30">
-                      <span className="flex items-center gap-1.5">
-                        <Cloud className="w-3 h-3 text-sky-400" />
-                        云端大模型 (DashScope API)
-                      </span>
-                      <span className="text-[9px] text-sky-300/80 font-normal">多模态旗舰</span>
-                    </div>
-
-                    {AVAILABLE_MODELS.filter(m => m.category === "cloud").map((m) => (
-                      <div
-                        key={m.id}
-                        onClick={() => selectModel(m.id)}
-                        className={`p-2 rounded-lg transition-all cursor-pointer flex items-start justify-between gap-2 border ${currentModelName === m.id
-                          ? "bg-purple-600/20 border-purple-500/50 text-white shadow-xs"
-                          : "hover:bg-slate-800/80 border-transparent text-slate-300"
-                          }`}
-                      >
-                        <div className="flex items-start gap-2 min-w-0 flex-1">
-                          <Cloud
-                            className={`w-4 h-4 shrink-0 mt-0.5 ${currentModelName === m.id ? "text-purple-400" : "text-sky-400"
-                              }`}
-                          />
-                          <div className="flex flex-col min-w-0 flex-1">
-                            <div className="flex items-center gap-1.5 flex-wrap">
-                              <span
-                                className={`text-xs font-medium font-mono ${currentModelName === m.id ? "text-purple-300 font-bold" : ""
-                                  }`}
-                              >
-                                {m.name}
-                              </span>
-                              {/* <span className={`text-[9px] px-1.5 py-0.2 rounded font-medium ${m.id.includes("plus")
-                                ? "bg-purple-500/20 text-purple-300 border border-purple-500/30"
-                                : "bg-sky-500/15 text-sky-300 border border-sky-500/30"
-                                }`}>
-                                {m.tag}
-                              </span> */}
                             </div>
                             <span className="text-[10px] text-slate-400 leading-relaxed mt-0.5 break-words block">{m.desc}</span>
                           </div>

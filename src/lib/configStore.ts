@@ -495,7 +495,7 @@ export const DEFAULT_TEMPLATES: AnalysisTemplate[] = [
     id: "motor1-photo1",
     name: "电机1 · 机械外观与运行状态视觉研判",
     description: "分析要点：电机运行情况是否正常",
-    type: "image",
+    type: "video",
     agentId: "agent-motor",
     skillIds: ["skill-motor-visual"],
     sampleLibraryId: "lib-motor-status",
@@ -514,7 +514,7 @@ export const DEFAULT_TEMPLATES: AnalysisTemplate[] = [
     id: "motor1-video",
     name: "电机1 · 动态运转与声纹异响多模态诊断",
     description: "分析要点：电机运行情况是否正常、声纹是否正常",
-    type: "image",
+    type: "multimodal",
     agentId: "agent-motor-sound",
     skillIds: ["skill-video-frame", "skill-stft-sound"],
     sampleLibraryId: "lib-motor-sound",
@@ -552,7 +552,7 @@ export const DEFAULT_TEMPLATES: AnalysisTemplate[] = [
     id: "motor2-photo1",
     name: "电机2 · 机械外观与运行状态视觉研判",
     description: "分析要点：电机运行情况是否正常",
-    type: "image",
+    type: "video",
     agentId: "agent-motor",
     skillIds: ["skill-motor-visual"],
     sampleLibraryId: "lib-motor-status",
@@ -590,7 +590,7 @@ export const DEFAULT_TEMPLATES: AnalysisTemplate[] = [
     id: "motor3-photo1",
     name: "电机3 · 机械外观与运行状态视觉研判",
     description: "分析要点：电机运行情况是否正常",
-    type: "image",
+    type: "video",
     agentId: "agent-motor",
     skillIds: ["skill-motor-visual"],
     sampleLibraryId: "lib-motor-status",
@@ -741,17 +741,25 @@ export function getStoredConfig() {
     if (!existing) {
       templates.push(defTmpl);
       templatesMigrated = true;
-    } else if (
-      existing.name !== defTmpl.name &&
-      (LEGACY_TEMPLATE_NAME_PATTERN.test(existing.name) ||
-        (defTmpl.id === "factory-ppe" && existing.name === "个人防护装备 (PPE) 穿戴合规检测"))
-    ) {
-      existing.name = defTmpl.name;
-      templatesMigrated = true;
+    } else {
+      if (
+        existing.name !== defTmpl.name &&
+        (LEGACY_TEMPLATE_NAME_PATTERN.test(existing.name) ||
+          (defTmpl.id === "factory-ppe" && existing.name === "个人防护装备 (PPE) 穿戴合规检测"))
+      ) {
+        existing.name = defTmpl.name;
+        templatesMigrated = true;
+      }
+      // 同步修正历史缓存中识别方式误标为 image 的视频/音视频模版类型
+      if (existing.type === "image" && defTmpl.type !== "image") {
+        existing.type = defTmpl.type;
+        templatesMigrated = true;
+      }
     }
   });
 
-  // 确保新增的 3 套通用视觉模版始终置顶展示（兼容已有 localStorage 缓存）
+  // 仅在用户未手动调整过顺序时，将默认 3 套通用视觉模版置顶（保留用户自定义排序）
+  const hasCustomOrder = localStorage.getItem("ultron_templates_custom_order") === "true";
   const PRIORITY_TEMPLATE_IDS = [
     "scene-description",
     "person-attribute-action",
@@ -760,7 +768,7 @@ export function getStoredConfig() {
   const isAlreadyAtFront = PRIORITY_TEMPLATE_IDS.every(
     (id, index) => templates[index]?.id === id
   );
-  if (!isAlreadyAtFront) {
+  if (!hasCustomOrder && !isAlreadyAtFront) {
     const prioritized = PRIORITY_TEMPLATE_IDS
       .map(id => templates.find(t => t.id === id))
       .filter((t): t is AnalysisTemplate => !!t);
