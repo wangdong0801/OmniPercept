@@ -25,6 +25,7 @@ import {
   getAllHistoryArchive,
   saveHistoryArchiveItem,
 } from "../../utils/historyArchiveDb";
+import { pretranslateRecordOppositeLang } from "../../utils/historyTranslation";
 
 type RealtimeStatus = "idle" | "connecting" | "ready" | "error";
 
@@ -72,7 +73,7 @@ export const AiAnalysisWorkspace: React.FC<AiAnalysisWorkspaceProps> = ({
   externalRestoreItem = null,
   configVersion = 0,
 }) => {
-  const { tr } = useI18n();
+  const { lang, tr } = useI18n();
   const { isDesktopLayout, isPadLayout, isCompactLayout } = useAdaptiveLayout();
   const [activeTab, setActiveTab] = useState<AiWorkspaceTab>("realtime");
 
@@ -917,8 +918,10 @@ export const AiAnalysisWorkspace: React.FC<AiAnalysisWorkspaceProps> = ({
       saveHistoryArchiveItem(newItem).catch((err) => {
         console.error("[AiAnalysisWorkspace] 保存历史归档失败:", err);
       });
+      // 后台静默预生成另一语言译文缓存，后续切换中/英文 0ms 秒显
+      pretranslateRecordOppositeLang(newItem, lang);
     },
-    [selectedTemplate, activeTab, updateCurrentIsAnalyzing, updateCurrentResult, updateCurrentTrace],
+    [selectedTemplate, activeTab, lang, updateCurrentIsAnalyzing, updateCurrentResult, updateCurrentTrace],
   );
 
   // 支持从「历史归档」页面一键回填记录到工作台

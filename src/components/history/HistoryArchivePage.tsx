@@ -59,13 +59,15 @@ import {
 } from "../../lib/i18n";
 import { localizeSixSClauseText } from "../../lib/sixSStandards";
 import {
-  RecordEnTranslation,
-  applyRecordEnTranslation,
-  getAllEnTranslations,
-  getMergedEnTranslationsSync,
-  needsFullRecordTranslation,
-  translateCardsBatchToEn,
-  translateFullRecordToEn,
+  EN_TRANSLATION_CACHE_UPDATED_EVENT,
+  RecordTranslation,
+  applyRecordTranslation,
+  getAllTranslations,
+  getMergedTranslationsSync,
+  needsCardSummaryTranslationForLang,
+  needsFullRecordTranslationForLang,
+  translateCardsBatch,
+  translateFullRecord,
 } from "../../utils/historyTranslation";
 import { resolvePublicAssetUrl } from "../../lib/assetUrl";
 
@@ -206,8 +208,8 @@ export const HistoryArchivePage: React.FC<HistoryArchivePageProps> = ({
   const { lang, tr } = useI18n();
   const [records, setRecords] = useState<AnalysisHistoryItem[]>([]);
   const [isLoading, setIsLoading] = useState<boolean>(true);
-  const [enTranslations, setEnTranslations] = useState<Record<string, RecordEnTranslation>>(() =>
-    getMergedEnTranslationsSync()
+  const [langTranslations, setLangTranslations] = useState<Record<string, RecordTranslation>>(() =>
+    getMergedTranslationsSync(lang)
   );
   const [isTranslatingCards, setIsTranslatingCards] = useState<boolean>(false);
   const [isTranslatingDetail, setIsTranslatingDetail] = useState<boolean>(false);
@@ -304,19 +306,38 @@ export const HistoryArchivePage: React.FC<HistoryArchivePageProps> = ({
     return () => window.removeEventListener(HISTORY_ARCHIVE_CHANGED_EVENT, handleChanged);
   }, [loadArchive]);
 
-  // 英文模式下：立即载入内置 84 条预翻译 + 本地缓存，并在后台批量翻译剩余历史中文记录
+  // 订阅翻译缓存更新事件，使用引用对比避免无变化时重复整页重渲染
   useEffect(() => {
-    if (lang !== "en" || records.length === 0) return;
+    const syncCache = () => {
+      const next = getMergedTranslationsSync(lang);
+      setLangTranslations((prev) => (prev === next ? prev : next));
+    };
+    syncCache();
+    window.addEventListener(EN_TRANSLATION_CACHE_UPDATED_EVENT, syncCache);
+    return () => {
+      window.removeEventListener(EN_TRANSLATION_CACHE_UPDATED_EVENT, syncCache);
+    };
+  }, [lang]);
+
+  // 双向语言同步：
+  // - 优先直接命中启动时预热的内存缓存（0ms）；仅对确实缺失译文的记录发起并发快译
+  useEffect(() => {
+    if (records.length === 0) return;
     let cancelled = false;
     (async () => {
-      const merged = await getAllEnTranslations();
-      if (!cancelled) {
-        setEnTranslations(merged);
-      }
+      const merged = await getAllTranslations(lang);
+      if (cancelled) return;
+      setLangTranslations((prev) => (prev === merged ? prev : merged));
+
+      const hasPending = records.some((r) => needsCardSummaryTranslationForLang(r, merged, lang));
+      if (!hasPending) return;
+
       setIsTranslatingCards(true);
       try {
-        await translateCardsBatchToEn(records, (updated) => {
-          if (!cancelled) setEnTranslations(updated);
+        await translateCardsBatch(records, lang, (updated) => {
+          if (!cancelled) {
+            setLangTranslations((prev) => (prev === updated ? prev : updated));
+          }
         });
       } finally {
         if (!cancelled) setIsTranslatingCards(false);
@@ -384,18 +405,18 @@ export const HistoryArchivePage: React.FC<HistoryArchivePageProps> = ({
       }
 
       if (kw) {
-        const enOverlay = enTranslations[item.id];
+        const transOverlay = langTranslations[item.id];
         const haystack = [
           item.templateName,
           localizeTemplateName("en", item.templateId, item.templateName),
           item.modelName,
           item.result?.headline,
-          enOverlay?.headline,
+          transOverlay?.headline,
           item.result?.summary,
-          enOverlay?.summary,
+          transOverlay?.summary,
           item.result?.sixSData?.nonCompliantClause,
           item.result?.sixSData?.issueRecord,
-          enOverlay?.issueRecord,
+          transOverlay?.issueRecord,
           item.reviewNote,
         ]
           .filter(Boolean)
@@ -406,7 +427,7 @@ export const HistoryArchivePage: React.FC<HistoryArchivePageProps> = ({
 
       return true;
     });
-  }, [records, searchTerm, modeFilter, outcomeFilter, reviewFilter, templateFilter, timeRange, enTranslations]);
+  }, [records, searchTerm, modeFilter, outcomeFilter, reviewFilter, templateFilter, timeRange, langTranslations]);
 
   const rawActiveRecord = useMemo(() => {
     if (!activeDetailId) return null;
@@ -415,20 +436,19 @@ export const HistoryArchivePage: React.FC<HistoryArchivePageProps> = ({
 
   const activeRecord = useMemo(() => {
     if (!rawActiveRecord) return null;
-    if (lang !== "en") return rawActiveRecord;
-    return applyRecordEnTranslation(rawActiveRecord, enTranslations[rawActiveRecord.id]);
-  }, [rawActiveRecord, lang, enTranslations]);
+    return applyRecordTranslation(rawActiveRecord, langTranslations[rawActiveRecord.id]);
+  }, [rawActiveRecord, langTranslations]);
 
-  // 英文模式下打开详情弹窗时，若该条记录详情字段仍有中文则立即翻译并缓存
+  // 打开详情弹窗时，若该条记录详情字段与当前界面语言不一致则立即双向翻译并缓存
   useEffect(() => {
-    if (lang !== "en" || !rawActiveRecord) return;
-    if (!needsFullRecordTranslation(rawActiveRecord, enTranslations)) return;
+    if (!rawActiveRecord) return;
+    if (!needsFullRecordTranslationForLang(rawActiveRecord, langTranslations, lang)) return;
     let cancelled = false;
     setIsTranslatingDetail(true);
-    translateFullRecordToEn(rawActiveRecord)
+    translateFullRecord(rawActiveRecord, lang)
       .then((entry) => {
         if (!cancelled && entry) {
-          setEnTranslations(getMergedEnTranslationsSync());
+          setLangTranslations(getMergedTranslationsSync(lang));
         }
       })
       .finally(() => {
@@ -437,7 +457,7 @@ export const HistoryArchivePage: React.FC<HistoryArchivePageProps> = ({
     return () => {
       cancelled = true;
     };
-  }, [lang, rawActiveRecord, enTranslations]);
+  }, [lang, rawActiveRecord, langTranslations]);
 
   // 如果打开详情弹窗后当前记录被删除或过滤掉，自动关闭弹窗
   useEffect(() => {
@@ -658,10 +678,10 @@ export const HistoryArchivePage: React.FC<HistoryArchivePageProps> = ({
                 <span className="text-[10.5px] font-mono text-slate-500">
                   {filteredRecords.length}/{kpiStats.total} {tr("条", "items")} · {kpiStats.storageLabel}
                 </span>
-                {lang === "en" && isTranslatingCards && (
+                {isTranslatingCards && (
                   <span className="inline-flex items-center gap-1 rounded-full border border-blue-500/30 bg-blue-500/10 px-2 py-0.5 text-[10px] font-semibold text-blue-300">
                     <Loader2 className="h-2.5 w-2.5 animate-spin" />
-                    Translating...
+                    {tr("翻译同步中...", "Translating...")}
                   </span>
                 )}
               </div>
@@ -998,7 +1018,7 @@ export const HistoryArchivePage: React.FC<HistoryArchivePageProps> = ({
               const audCount = item.audios?.length || 0;
               const totalMedia = imgCount + vidCount + audCount;
 
-              const displayItem = lang === "en" ? applyRecordEnTranslation(item, enTranslations[item.id]) : item;
+              const displayItem = applyRecordTranslation(item, langTranslations[item.id]);
               const summaryText =
                 displayItem.result?.sixSData?.issueRecord ||
                 displayItem.result?.headline ||
@@ -1027,6 +1047,8 @@ export const HistoryArchivePage: React.FC<HistoryArchivePageProps> = ({
                       <img
                         src={thumbSrc}
                         alt={item.templateName}
+                        loading="lazy"
+                        decoding="async"
                         className="h-full w-full object-cover group-hover:scale-105 transition-transform duration-500"
                       />
                     ) : vidCount > 0 ? (
@@ -1144,7 +1166,7 @@ export const HistoryArchivePage: React.FC<HistoryArchivePageProps> = ({
             onClick={() => setActiveDetailId(null)}
           >
           <div
-            className="w-[90vw] max-w-[1040px] h-[86vh] max-h-[580px] rounded-2xl border border-slate-700/80 bg-[#0f172a] shadow-2xl flex flex-col overflow-hidden"
+            className="w-[90vw] max-w-[880px] h-[86vh] max-h-[640px] rounded-2xl border border-slate-700/80 bg-[#0f172a] shadow-2xl flex flex-col overflow-hidden"
             onClick={(e) => e.stopPropagation()}
           >
             {/* 极简清爽顶栏（无多余子 Tab） */}
@@ -1198,10 +1220,10 @@ export const HistoryArchivePage: React.FC<HistoryArchivePageProps> = ({
                   {activeRecord.durationMs ? (
                     <span>{tr("耗时", "Time")} {formatDuration(activeRecord.durationMs)}</span>
                   ) : null}
-                  {lang === "en" && isTranslatingDetail && (
+                  {isTranslatingDetail && (
                     <span className="inline-flex items-center gap-1 text-blue-300 font-sans">
                       <Loader2 className="h-2.5 w-2.5 animate-spin" />
-                      Translating details...
+                      {tr("正在翻译详情...", "Translating details...")}
                     </span>
                   )}
                 </div>
@@ -1268,12 +1290,12 @@ export const HistoryArchivePage: React.FC<HistoryArchivePageProps> = ({
               </div>
             </div>
 
-            {/* 弹窗主体：固定高度左右双栏（切页/展开折叠弹窗高度完全稳定不抖动） */}
+            {/* 弹窗主体：左右双栏（左栏素材与思考链路，右栏全纵向结构化结论） */}
             <div className="flex-1 min-h-0 overflow-hidden p-2.5">
               <div className="h-full grid grid-cols-1 md:grid-cols-12 gap-2.5 min-h-0">
                 {/* 左栏（5/12）：单行紧凑采集素材 + 深度思考与分析链路 */}
                 <div className="md:col-span-5 h-full min-h-0 flex flex-col gap-2 min-w-0 overflow-hidden">
-                  {/* 上：单行紧凑现场素材条（标题与缩略图同行，大幅释放纵向空间） */}
+                  {/* 上：单行紧凑现场素材条 */}
                   <div className="shrink-0 rounded-xl border border-slate-800 bg-slate-950/70 px-2.5 py-1.5 flex items-center gap-2.5">
                     <div className="shrink-0 flex flex-col justify-center">
                       <span className="text-[11px] font-bold text-slate-300 flex items-center gap-1 whitespace-nowrap">
@@ -1506,7 +1528,7 @@ export const HistoryArchivePage: React.FC<HistoryArchivePageProps> = ({
                                       <span className="truncate">{tr("角色：", "Role: ")}{localizeNodeRole(lang, node.role)}</span>
                                     </div>
                                     <span
-                                      className={`shrink-0 rounded-md border px-1.5 py-0.5 text-[9px] font-bold tracking-wider uppercase truncate max-w-[140px] ${
+                                      className={`shrink-0 rounded-md border px-1.5 py-0.5 text-[9px] font-bold tracking-wider uppercase truncate max-w-[130px] ${
                                         RESOURCE_COLOR_MAP[node.resourceType] ||
                                         "text-slate-300 bg-slate-900/50 border-slate-700/60"
                                       }`}
@@ -1579,7 +1601,7 @@ export const HistoryArchivePage: React.FC<HistoryArchivePageProps> = ({
                   </div>
                 </div>
 
-                {/* 右栏（7/12）：完整展示结构化研判结论（无人工复核挤压，一屏无滚动） */}
+                {/* 右栏（7/12）：结构化研判结论（内部全部纵向排列：依据 -> 量化 -> 结论 -> 建议） */}
                 <div className="md:col-span-7 h-full min-h-0 min-w-0 flex flex-col overflow-y-auto custom-scrollbar pr-0.5">
                   <AnalysisResultDetailView
                     templateId={activeRecord.templateId}

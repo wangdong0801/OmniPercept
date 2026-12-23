@@ -63,12 +63,15 @@ import { resolvePublicAssetUrl } from "../../lib/assetUrl";
 import { buildInitialDynamicSixSNodes, buildRoutedSixSNodes, extractSixSData, localizeSixSClauseText, localizeSixSClauseRef, SIX_S_GRADE_LEVELS } from "../../lib/sixSStandards";
 import { analyzeWithGemini } from "../../utils/geminiService";
 import {
-  RecordEnTranslation,
-  applyRecordEnTranslation,
-  getAllEnTranslations,
-  getMergedEnTranslationsSync,
-  needsFullRecordTranslation,
-  translateCardsBatchToEn,
+  EN_TRANSLATION_CACHE_UPDATED_EVENT,
+  RecordTranslation,
+  applyRecordTranslation,
+  containsChinese,
+  getAllTranslations,
+  getMergedTranslationsSync,
+  needsFullRecordTranslationForLang,
+  translateCardsBatch,
+  translateFullRecord,
   translateFullRecordToEn,
 } from "../../utils/historyTranslation";
 
@@ -1490,32 +1493,36 @@ export const AgentAnalysisPanel = React.forwardRef<AgentAnalysisPanelHandle, Age
   const rawTrace = externalTrace || internalTrace;
   const rawResult = externalResult || internalResult;
 
-  const [enTranslations, setEnTranslations] = useState<Record<string, RecordEnTranslation>>(() =>
-    getMergedEnTranslationsSync()
+  const [langTranslations, setLangTranslations] = useState<Record<string, RecordTranslation>>(() =>
+    getMergedTranslationsSync(lang)
   );
 
-  // 加载静态 84 条预翻译与本地缓存（英文模式下生效）
+  // 订阅翻译缓存更新事件，使用引用对比避免无变化时重复重渲染
   useEffect(() => {
-    if (lang !== "en") return;
-    let cancelled = false;
-    getAllEnTranslations().then((merged) => {
-      if (!cancelled) setEnTranslations(merged);
-    });
-    return () => {
-      cancelled = true;
+    const syncCache = () => {
+      const next = getMergedTranslationsSync(lang);
+      setLangTranslations((prev) => (prev === next ? prev : next));
     };
-  }, [lang, history.length, rawTrace?.id]);
+    syncCache();
+    window.addEventListener(EN_TRANSLATION_CACHE_UPDATED_EVENT, syncCache);
+    return () => {
+      window.removeEventListener(EN_TRANSLATION_CACHE_UPDATED_EVENT, syncCache);
+    };
+  }, [lang]);
 
-  // 英文模式下若打开抽屉，自动批量翻译抽屉内历史标题
+  // 加载对应语言缓存（英文模式含 84 条预翻译，中文模式含英文记录的中文译文缓存）
   useEffect(() => {
-    if (lang !== "en" || !showHistoryDropdown || history.length === 0) return;
-    let cancelled = false;
-    translateCardsBatchToEn(history, (updated) => {
-      if (!cancelled) setEnTranslations(updated);
+    getAllTranslations(lang).then((merged) => {
+      setLangTranslations((prev) => (prev === merged ? prev : merged));
     });
-    return () => {
-      cancelled = true;
-    };
+  }, [lang, rawTrace?.id]);
+
+  // 若打开抽屉，自动批量翻译与当前界面语言不一致的抽屉历史标题
+  useEffect(() => {
+    if (!showHistoryDropdown || history.length === 0) return;
+    translateCardsBatch(history, lang, (updated) => {
+      setLangTranslations((prev) => (prev === updated ? prev : updated));
+    });
   }, [lang, showHistoryDropdown, history]);
 
   // 查找当前展示结果对应的历史记录 ID（用于复用同一份翻译缓存）
@@ -1526,9 +1533,9 @@ export const AgentAnalysisPanel = React.forwardRef<AgentAnalysisPanelHandle, Age
 
   const activeTranslationKey = activeHistoryMatch?.id || rawTrace?.id || null;
 
-  // 若英文模式下当前右侧面板展示的是旧中文结果（例如切语言前生成的或从历史恢复的），自动按需翻译并缓存
+  // 若当前右侧面板展示的结果与界面语言不一致（如中文下查看英文结果或英文下查看中文结果），自动按需双向翻译并缓存
   useEffect(() => {
-    if (lang !== "en" || internalIsAnalyzing || externalIsAnalyzing || !showFinalResult) return;
+    if (internalIsAnalyzing || externalIsAnalyzing || !showFinalResult) return;
     if (!activeTranslationKey || (!rawResult && !dynamicResultText)) return;
     const syntheticItem: AnalysisHistoryItem = activeHistoryMatch || {
       id: activeTranslationKey,
@@ -1545,46 +1552,37 @@ export const AgentAnalysisPanel = React.forwardRef<AgentAnalysisPanelHandle, Age
       thinkingStep,
       markdownResult: dynamicResultText || undefined,
     };
-    if (!needsFullRecordTranslation(syntheticItem, enTranslations)) return;
-    let cancelled = false;
-    translateFullRecordToEn(syntheticItem).then((entry) => {
-      if (!cancelled && entry) {
-        setEnTranslations(getMergedEnTranslationsSync());
+    if (!needsFullRecordTranslationForLang(syntheticItem, langTranslations, lang)) return;
+    // 不受 cleanup 取消影响，写完缓存会通过 EN_TRANSLATION_CACHE_UPDATED_EVENT 自动刷新
+    translateFullRecord(syntheticItem, lang).then((entry) => {
+      if (entry) {
+        setLangTranslations(getMergedTranslationsSync(lang));
       }
     });
-    return () => {
-      cancelled = true;
-    };
   }, [
     lang,
     internalIsAnalyzing,
     externalIsAnalyzing,
     showFinalResult,
     activeTranslationKey,
-    activeHistoryMatch,
-    rawTrace,
     rawResult,
-    dynamicThinkingLogs,
     dynamicResultText,
-    thinkingStep,
-    selectedTemplate.id,
-    selectedTemplate.name,
-    activeTab,
-    enTranslations,
   ]);
 
-  const activeEnOverlay = lang === "en" && activeTranslationKey ? enTranslations[activeTranslationKey] : undefined;
+  const activeLangOverlay =
+    (activeHistoryMatch?.id ? langTranslations[activeHistoryMatch.id] : undefined) ||
+    (rawTrace?.id ? langTranslations[rawTrace.id] : undefined);
 
   const trace = useMemo(() => {
-    if (!rawTrace || !activeEnOverlay?.nodeSummaries) return rawTrace;
+    if (!rawTrace || !activeLangOverlay?.nodeSummaries) return rawTrace;
     return {
       ...rawTrace,
       nodes: rawTrace.nodes.map((node) => ({
         ...node,
-        summary: activeEnOverlay.nodeSummaries?.[node.id] || node.summary,
+        summary: activeLangOverlay.nodeSummaries?.[node.id] || node.summary,
       })),
     };
-  }, [rawTrace, activeEnOverlay]);
+  }, [rawTrace, activeLangOverlay]);
 
   // 每次开启新一轮分析或切换 trace 时重置节点手动展开状态
   useEffect(() => {
@@ -1592,8 +1590,8 @@ export const AgentAnalysisPanel = React.forwardRef<AgentAnalysisPanelHandle, Age
   }, [trace?.id]);
 
   const result = useMemo(() => {
-    if (!rawResult || !activeEnOverlay) return rawResult;
-    const translated = applyRecordEnTranslation(
+    if (!rawResult || !activeLangOverlay) return rawResult;
+    const translated = applyRecordTranslation(
       {
         id: activeTranslationKey || "",
         timestamp: 0,
@@ -1608,19 +1606,19 @@ export const AgentAnalysisPanel = React.forwardRef<AgentAnalysisPanelHandle, Age
         thinkingLogs: [],
         thinkingStep: 0,
       },
-      activeEnOverlay
+      activeLangOverlay
     );
     return translated.result;
-  }, [rawResult, activeEnOverlay, activeTranslationKey, selectedTemplate.id, selectedTemplate.name, activeTab]);
+  }, [rawResult, activeLangOverlay, activeTranslationKey, selectedTemplate.id, selectedTemplate.name, activeTab]);
 
   const displayThinkingLogs =
-    lang === "en" && activeEnOverlay?.thinkingLogs && activeEnOverlay.thinkingLogs.length > 0
-      ? activeEnOverlay.thinkingLogs
+    activeLangOverlay?.thinkingLogs && activeLangOverlay.thinkingLogs.length > 0
+      ? activeLangOverlay.thinkingLogs
       : dynamicThinkingLogs;
 
   const displayDynamicResultText =
-    lang === "en" && activeEnOverlay?.markdownResult
-      ? activeEnOverlay.markdownResult
+    activeLangOverlay?.markdownResult
+      ? activeLangOverlay.markdownResult
       : dynamicResultText;
   const isHistoryRestored = !!(trace?.id && restoredTraceId && trace.id === restoredTraceId);
   const actualShouldTypeResult = shouldTypeResult && !isHistoryRestored;
@@ -3329,6 +3327,51 @@ export const AgentAnalysisPanel = React.forwardRef<AgentAnalysisPanelHandle, Age
               summary: steps[idx] || steps[steps.length - 1] || node.summary
             }))
           };
+        }
+      }
+
+      // 英文模式兜底：若大模型受中文 Few-shot / 规则示例影响仍在结论或节点中输出了中文，立即在展示与入库前自动转译为纯英文
+      if (lang === "en" && finalResultData) {
+        const leakedChinese =
+          containsChinese(finalResultData.headline) ||
+          containsChinese(finalResultData.summary) ||
+          containsChinese(finalResultData.sixSData?.issueRecord) ||
+          (finalResultData.recommendations || []).some((r) => containsChinese(r)) ||
+          (finalTraceData?.nodes || []).some((n) => containsChinese(n.summary)) ||
+          containsChinese(reasoningContent);
+
+        if (leakedChinese) {
+          try {
+            const tempItem: AnalysisHistoryItem = {
+              id: initialTrace.id,
+              timestamp: Date.now(),
+              templateId: selectedTemplate.id,
+              templateName: selectedTemplate.name,
+              mode: targetMode,
+              captures: [],
+              videos: [],
+              audios: [],
+              trace: finalTraceData,
+              result: finalResultData,
+              thinkingLogs: reasoningContent ? [reasoningContent] : [],
+              thinkingStep: 0,
+            };
+            const translatedEntry = await translateFullRecordToEn(tempItem);
+            if (translatedEntry) {
+              const applied = applyRecordTranslation(tempItem, translatedEntry);
+              if (applied.result) finalResultData = applied.result;
+              if (applied.trace) {
+                finalTraceData = applied.trace;
+                updateInternalTrace(finalTraceData, targetMode);
+              }
+              if (applied.thinkingLogs && applied.thinkingLogs.length > 0) {
+                reasoningContent = applied.thinkingLogs.join("\n");
+                updateInternalState({ dynamicThinkingLogs: [reasoningContent] }, targetMode);
+              }
+            }
+          } catch (transErr) {
+            console.warn("[callQwenAiApi] Post-analysis English translation fallback failed:", transErr);
+          }
         }
       }
 
@@ -5061,7 +5104,7 @@ export const AgentAnalysisPanel = React.forwardRef<AgentAnalysisPanelHandle, Age
                           <div className="flex items-start gap-1">
                             <span className="text-[9px] font-bold text-slate-500 shrink-0 uppercase tracking-wider mt-0.5">{tr("分析结论", "Summary")}</span>
                             <span className="text-[10px] text-slate-400 line-clamp-2 leading-relaxed flex-1 pl-1">
-                              {(lang === "en" ? enTranslations[item.id]?.headline || enTranslations[item.id]?.issueRecord : undefined) || item.result?.headline || tr("未生成结论", "No conclusion")}
+                              {langTranslations[item.id]?.headline || langTranslations[item.id]?.issueRecord || item.result?.headline || tr("未生成结论", "No conclusion")}
                             </span>
                           </div>
                         </div>

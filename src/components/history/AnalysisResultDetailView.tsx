@@ -153,95 +153,57 @@ export const AnalysisResultDetailView: React.FC<AnalysisResultDetailViewProps> =
           </div>
         </div>
 
-        {/* ③ 判定结论 + 整改建议（compact 且不合格时左右并排展示，彻底消除纵向滚动） */}
-        {compact && isFail && result.recommendations && result.recommendations.length > 0 ? (
-          <div className="grid grid-cols-1 sm:grid-cols-12 gap-2 items-stretch">
-            <div className="sm:col-span-7 rounded-xl border border-red-500/40 bg-red-950/20 p-2.5 flex flex-col justify-between">
-              <div className="text-[11px] font-bold tracking-wider text-slate-300">
-                {tr("③ 判定结论（6S 规范检查结果）", "③ Inspection Verdict (6S Result)")}
-              </div>
-              <div className="mt-1.5 space-y-1 text-[11.5px]">
-                <div className="flex items-center gap-1.5">
-                  <span className="w-[4.5rem] shrink-0 whitespace-nowrap text-slate-400">{tr("检查结果：", "Verdict:")}</span>
-                  <span className="rounded-md px-2 py-0.5 text-xs font-extrabold bg-red-500/20 text-red-300 border border-red-500/40">
-                    {effectiveVerdict}
-                  </span>
-                </div>
-                <div className="flex items-start gap-1.5">
-                  <span className="w-[4.5rem] shrink-0 whitespace-nowrap text-slate-400">{tr("不符合项：", "Violation:")}</span>
-                  <span className="font-semibold text-slate-100 leading-snug">{effectiveClause}</span>
-                </div>
-                <div className="flex items-start gap-1.5">
-                  <span className="w-[4.5rem] shrink-0 whitespace-nowrap text-slate-400">{tr("问题记录：", "Details:")}</span>
-                  <span className="text-slate-200 leading-snug">{effectiveRecord}</span>
-                </div>
-              </div>
+        {/* ③ 判定结论（6S 规范检查结果） */}
+        <div
+          className={`rounded-xl border ${cardPad} ${
+            isFail
+              ? "border-red-500/40 bg-red-950/20"
+              : "border-emerald-500/40 bg-emerald-950/20"
+          }`}
+        >
+          <div className="text-[11px] font-bold tracking-wider text-slate-300">
+            {tr("③ 判定结论（6S 规范检查结果）", "③ Inspection Verdict (6S Result)")}
+          </div>
+          <div className={`mt-1.5 ${compact ? "space-y-1 text-[11.5px]" : "space-y-1.5 text-xs"}`}>
+            <div className="flex items-center gap-1.5">
+              <span className="w-[4.5rem] shrink-0 whitespace-nowrap text-slate-400">{tr("检查结果：", "Verdict:")}</span>
+              <span
+                className={`rounded-md px-2 py-0.5 text-xs font-extrabold ${
+                  isFail
+                    ? "bg-red-500/20 text-red-300 border border-red-500/40"
+                    : "bg-emerald-500/20 text-emerald-300 border border-emerald-500/40"
+                }`}
+              >
+                {effectiveVerdict}
+              </span>
             </div>
-
-            <div className="sm:col-span-5 rounded-xl border border-slate-800 bg-slate-900/50 p-2.5 flex flex-col">
-              <div className="text-[10.5px] font-bold uppercase tracking-wider text-blue-400">{tr("整改建议", "Corrective Actions")}</div>
-              <ul className="mt-1.5 space-y-1 flex-1">
-                {result.recommendations.slice(0, 3).map((rec, i) => (
-                  <li key={i} className="flex items-start gap-1.5 text-[11px] text-slate-300 leading-snug">
-                    <span className="mt-1.5 h-1 w-1 shrink-0 rounded-full bg-blue-500" />
-                    <span>{rec}</span>
-                  </li>
-                ))}
-              </ul>
+            <div className="flex items-start gap-1.5">
+              <span className="w-[4.5rem] shrink-0 whitespace-nowrap text-slate-400">{tr("不符合项：", "Violation:")}</span>
+              <span className="font-semibold text-slate-100 leading-snug">{effectiveClause}</span>
+            </div>
+            <div className="flex items-start gap-1.5">
+              <span className="w-[4.5rem] shrink-0 whitespace-nowrap text-slate-400">{tr("问题记录：", "Details:")}</span>
+              <span className="text-slate-200 leading-snug">{effectiveRecord}</span>
             </div>
           </div>
-        ) : (
-          <>
-            {/* ③ 判定结论（6S 规范检查结果） */}
-            <div
-              className={`rounded-xl border ${cardPad} ${
-                isFail
-                  ? "border-red-500/40 bg-red-950/20"
-                  : "border-emerald-500/40 bg-emerald-950/20"
-              }`}
-            >
-              <div className="text-[11px] font-bold tracking-wider text-slate-300">
-                {tr("③ 判定结论（6S 规范检查结果）", "③ Inspection Verdict (6S Result)")}
-              </div>
-              <div className={`mt-1.5 ${compact ? "space-y-1 text-[11.5px]" : "space-y-1.5 text-xs"}`}>
-                <div className="flex items-center gap-1.5">
-                  <span className="w-[4.5rem] shrink-0 whitespace-nowrap text-slate-400">{tr("检查结果：", "Verdict:")}</span>
-                  <span
-                    className={`rounded-md px-2 py-0.5 text-xs font-extrabold ${
-                      isFail
-                        ? "bg-red-500/20 text-red-300 border border-red-500/40"
-                        : "bg-emerald-500/20 text-emerald-300 border border-emerald-500/40"
-                    }`}
-                  >
-                    {effectiveVerdict}
-                  </span>
-                </div>
-                <div className="flex items-start gap-1.5">
-                  <span className="w-[4.5rem] shrink-0 whitespace-nowrap text-slate-400">{tr("不符合项：", "Violation:")}</span>
-                  <span className="font-semibold text-slate-100 leading-snug">{effectiveClause}</span>
-                </div>
-                <div className="flex items-start gap-1.5">
-                  <span className="w-[4.5rem] shrink-0 whitespace-nowrap text-slate-400">{tr("问题记录：", "Details:")}</span>
-                  <span className="text-slate-200 leading-snug">{effectiveRecord}</span>
-                </div>
-              </div>
-            </div>
+        </div>
 
-            {/* 精简整改建议（非 compact 且不合格时展示，最多 3 条） */}
-            {isFail && result.recommendations && result.recommendations.length > 0 && (
-              <div className={`rounded-xl border border-slate-800 bg-slate-900/40 ${compact ? "px-2.5 py-2" : "px-3 py-2.5"}`}>
-                <div className="text-[10px] font-bold uppercase tracking-widest text-slate-500">{tr("整改建议", "Corrective Actions")}</div>
-                <ul className="mt-1 space-y-1">
-                  {result.recommendations.slice(0, 3).map((rec, i) => (
-                    <li key={i} className="flex items-start gap-1.5 text-[11px] text-slate-300 leading-snug">
-                      <span className="mt-1.5 h-1 w-1 shrink-0 rounded-full bg-blue-500" />
-                      <span>{rec}</span>
-                    </li>
-                  ))}
-                </ul>
-              </div>
-            )}
-          </>
+        {/* 整改建议（不合格时展示，始终与判定结论纵向排列） */}
+        {isFail && result.recommendations && result.recommendations.length > 0 && (
+          <div className={`rounded-xl border border-slate-700/70 bg-slate-900/70 ${cardPad}`}>
+            <div className="text-[11px] font-bold tracking-wider text-blue-400">{tr("整改建议", "Corrective Actions")}</div>
+            <ul className={`mt-1.5 ${compact ? "space-y-1" : "space-y-1.5"}`}>
+              {result.recommendations.slice(0, 3).map((rec, i) => (
+                <li
+                  key={i}
+                  className={`flex items-start gap-1.5 text-slate-200 ${compact ? "text-[11.5px] leading-snug" : "text-xs leading-relaxed"}`}
+                >
+                  <span className="mt-1.5 h-1.5 w-1.5 shrink-0 rounded-full bg-blue-400" />
+                  <span>{rec}</span>
+                </li>
+              ))}
+            </ul>
+          </div>
         )}
       </div>
     );

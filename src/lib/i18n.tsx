@@ -1,4 +1,4 @@
-import React, { createContext, useContext, useState, useEffect, useCallback } from "react";
+import React, { createContext, useContext, useState, useEffect, useCallback, useMemo, startTransition } from "react";
 
 export type AppLanguage = "zh" | "en";
 
@@ -43,11 +43,15 @@ export const LanguageProvider: React.FC<{ children: React.ReactNode }> = ({ chil
   }, [lang]);
 
   const setLang = useCallback((next: AppLanguage) => {
-    setLangState(next);
+    startTransition(() => {
+      setLangState(next);
+    });
   }, []);
 
   const toggleLang = useCallback(() => {
-    setLangState((prev) => (prev === "zh" ? "en" : "zh"));
+    startTransition(() => {
+      setLangState((prev) => (prev === "zh" ? "en" : "zh"));
+    });
   }, []);
 
   const tr = useCallback(
@@ -55,8 +59,13 @@ export const LanguageProvider: React.FC<{ children: React.ReactNode }> = ({ chil
     [lang]
   );
 
+  const contextValue = useMemo(
+    () => ({ lang, setLang, toggleLang, tr }),
+    [lang, setLang, toggleLang, tr]
+  );
+
   return (
-    <I18nContext.Provider value={{ lang, setLang, toggleLang, tr }}>
+    <I18nContext.Provider value={contextValue}>
       {children}
     </I18nContext.Provider>
   );
