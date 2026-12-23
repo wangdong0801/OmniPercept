@@ -1,4 +1,28 @@
 import { AgentConfig, SkillConfig, SampleLibrary, AnalysisTemplate, Scenario } from "../types";
+import dezhou6sSingleBundle from "../../dezhou-6s-template.json";
+import dezhou6sMultiBundle from "../../dezhou-6s-multi-templates.json";
+
+const DEZHOU_6S_SYNC_VERSION = "2026-12-21-v8";
+
+const DEZHOU_6S_AGENTS: AgentConfig[] = [
+  dezhou6sSingleBundle.agent as AgentConfig,
+  ...(dezhou6sMultiBundle.agents as AgentConfig[])
+];
+
+const DEZHOU_6S_SKILLS: SkillConfig[] = [
+  ...(dezhou6sSingleBundle.skills as SkillConfig[]),
+  ...(dezhou6sMultiBundle.skills as SkillConfig[])
+];
+
+const DEZHOU_6S_SAMPLES: SampleLibrary[] = [
+  dezhou6sSingleBundle.sampleLibrary as SampleLibrary,
+  ...(dezhou6sMultiBundle.samples as SampleLibrary[])
+];
+
+const DEZHOU_6S_TEMPLATES: AnalysisTemplate[] = [
+  dezhou6sSingleBundle.template as AnalysisTemplate,
+  ...(dezhou6sMultiBundle.templates as AnalysisTemplate[])
+];
 
 // Default Agents (包括 11 套现场研判专属智能体)
 export const DEFAULT_AGENTS: AgentConfig[] = [
@@ -99,7 +123,8 @@ export const DEFAULT_AGENTS: AgentConfig[] = [
     model: "gemini-2.5-flash",
     systemInstruction: "你是一个专注于工业与施工现场安全帽目标识别的视觉检测专家。你需要高精度区分安全帽与其他普通帽子（如鸭舌帽、针织帽、草帽），准确识别画面中所有安全帽（包含佩戴在头上的和放置/手持的）的数量、颜色和位置，并逐一核查现场人员的佩戴状态（已规范佩戴、未佩戴、佩戴不规范/未系帽带），输出清晰的数量统计、合规率与违规人员定位。",
     temperature: 0.1
-  }
+  },
+  ...DEZHOU_6S_AGENTS
 ];
 
 // Default Skills (包括 11 套现场模版所需算子)
@@ -222,7 +247,8 @@ export const DEFAULT_SKILLS: SkillConfig[] = [
     type: "image",
     description: "交叉核对在场人员头部与安全帽位置，评估佩戴规范性并统计合规率。",
     customRules: "1. 统计画面中可见人员总数及已佩戴安全帽人数；\n2. 检查佩戴是否端正（有无歪戴、反戴）及下颚带系紧状态（看不清时明确说明）；\n3. 输出未佩戴或不规范佩戴人员的具体方位、合规率及整改建议。"
-  }
+  },
+  ...DEZHOU_6S_SKILLS
 ];
 
 // Default Sample Libraries (包括现场图谱库)
@@ -391,11 +417,13 @@ export const DEFAULT_SAMPLES: SampleLibrary[] = [
         description: "帽壳完整无裂纹，帽檐朝前佩戴端正，下颚带贴合并扣紧，明显区别于普通布帽。"
       }
     ]
-  }
+  },
+  ...DEZHOU_6S_SAMPLES
 ];
 
 // Default Templates (包含通用视觉场景与现场分析模版)
 export const DEFAULT_TEMPLATES: AnalysisTemplate[] = [
+  ...DEZHOU_6S_TEMPLATES,
   {
     id: "scene-description",
     name: "场景全景 · 画面内容与环境细节描述",
@@ -714,7 +742,20 @@ export function getStoredConfig() {
   let samples: SampleLibrary[] = samplesStr ? JSON.parse(samplesStr) : DEFAULT_SAMPLES;
   let templates: AnalysisTemplate[] = templatesStr ? JSON.parse(templatesStr) : DEFAULT_TEMPLATES;
 
-  // 自动合并缺失的 11 套分析模版及对应智能体、技能与图谱库
+  const needDezhouSync = localStorage.getItem("ultron_dezhou_6s_version") !== DEZHOU_6S_SYNC_VERSION;
+  const dezhouAgentIds = new Set(DEZHOU_6S_AGENTS.map(a => a.id));
+  const dezhouSkillIds = new Set(DEZHOU_6S_SKILLS.map(s => s.id));
+  const dezhouSampleIds = new Set(DEZHOU_6S_SAMPLES.map(s => s.id));
+  const dezhouTemplateIds = new Set(DEZHOU_6S_TEMPLATES.map(t => t.id));
+
+  if (needDezhouSync) {
+    agents = agents.filter(a => !dezhouAgentIds.has(a.id));
+    skills = skills.filter(s => !dezhouSkillIds.has(s.id));
+    samples = samples.filter(s => !dezhouSampleIds.has(s.id));
+    templates = templates.filter(t => !dezhouTemplateIds.has(t.id));
+  }
+
+  // 自动合并缺失的分析模版及对应智能体、技能与图谱库
   DEFAULT_AGENTS.forEach(defA => {
     if (!agents.some(a => a.id === defA.id)) {
       agents.push(defA);
@@ -733,7 +774,7 @@ export function getStoredConfig() {
     }
   });
 
-  let templatesMigrated = false;
+  let templatesMigrated = needDezhouSync;
   const LEGACY_TEMPLATE_NAME_PATTERN = /^\d+\.\s*(燃气表|电机\d|配电柜)\s*-\s*/;
 
   DEFAULT_TEMPLATES.forEach(defTmpl => {
@@ -758,9 +799,22 @@ export function getStoredConfig() {
     }
   });
 
-  // 仅在用户未手动调整过顺序时，将默认 3 套通用视觉模版置顶（保留用户自定义排序）
+  // 确保 5 套德洲 6S 模版（单模版 + 4 套专项组合）置顶排在最前面（保留其余模版原有顺序）
+  const DEZHOU_PRIORITY_IDS = DEZHOU_6S_TEMPLATES.map(t => t.id);
+  const isDezhouAtFront = DEZHOU_PRIORITY_IDS.every((id, index) => templates[index]?.id === id);
+  if (needDezhouSync || !isDezhouAtFront) {
+    const dezhouFirst = DEZHOU_PRIORITY_IDS
+      .map(id => templates.find(t => t.id === id))
+      .filter((t): t is AnalysisTemplate => !!t);
+    const others = templates.filter(t => !dezhouTemplateIds.has(t.id));
+    templates = [...dezhouFirst, ...others];
+    templatesMigrated = true;
+  }
+
+  // 仅在用户未手动调整过顺序时，将默认通用视觉模版紧随 6S 模版之后置顶（保留用户自定义排序）
   const hasCustomOrder = localStorage.getItem("ultron_templates_custom_order") === "true";
   const PRIORITY_TEMPLATE_IDS = [
+    ...DEZHOU_PRIORITY_IDS,
     "scene-description",
     "person-attribute-action",
     "object-helmet-detection"
@@ -790,17 +844,20 @@ export function getStoredConfig() {
     return agent;
   });
 
-  if (migrated || !agentsStr || agents.length !== (agentsStr ? JSON.parse(agentsStr).length : 0)) {
+  if (needDezhouSync || migrated || !agentsStr || agents.length !== (agentsStr ? JSON.parse(agentsStr).length : 0)) {
     localStorage.setItem("ultron_agents", JSON.stringify(agents));
   }
-  if (!skillsStr || skills.length !== (skillsStr ? JSON.parse(skillsStr).length : 0)) {
+  if (needDezhouSync || !skillsStr || skills.length !== (skillsStr ? JSON.parse(skillsStr).length : 0)) {
     localStorage.setItem("ultron_skills", JSON.stringify(skills));
   }
-  if (!samplesStr || samples.length !== (samplesStr ? JSON.parse(samplesStr).length : 0)) {
+  if (needDezhouSync || !samplesStr || samples.length !== (samplesStr ? JSON.parse(samplesStr).length : 0)) {
     localStorage.setItem("ultron_samples", JSON.stringify(samples));
   }
   if (templatesMigrated || !templatesStr || templates.length !== (templatesStr ? JSON.parse(templatesStr).length : 0)) {
     localStorage.setItem("ultron_templates", JSON.stringify(templates));
+  }
+  if (needDezhouSync) {
+    localStorage.setItem("ultron_dezhou_6s_version", DEZHOU_6S_SYNC_VERSION);
   }
 
   return { agents, skills, samples, templates };

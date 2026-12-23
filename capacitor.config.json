@@ -1,0 +1,15 @@
+{
+  "appId": "com.omnipercept.aianalysis",
+  "appName": "AI分析",
+  "webDir": "dist",
+  "server": {
+    "androidScheme": "https",
+    "cleartext": true,
+    "allowNavigation": [
+      "*"
+    ]
+  },
+  "android": {
+    "allowMixedContent": true
+  }
+}

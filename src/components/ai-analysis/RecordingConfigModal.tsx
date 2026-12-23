@@ -2,6 +2,7 @@ import React, { useEffect, useState } from "react";
 import { AlertCircle, Calendar, Clock, Folder, Mic, Monitor, Save, Video, X } from "lucide-react";
 import { AnimatePresence, motion } from "motion/react";
 import { RecordingConfig } from "../../types";
+import { useI18n } from "../../lib/i18n";
 
 interface RecordingConfigModalProps {
   isOpen: boolean;
@@ -40,6 +41,7 @@ export const RecordingConfigModal: React.FC<RecordingConfigModalProps> = ({
   initialConfig,
   isActive,
 }) => {
+  const { tr } = useI18n();
   const [config, setConfig] = useState<RecordingConfig>(() => {
     const draft = localStorage.getItem(DRAFT_STORAGE_KEY);
     if (draft) {
@@ -93,21 +95,21 @@ export const RecordingConfigModal: React.FC<RecordingConfigModalProps> = ({
   const validate = () => {
     const newErrors: Record<string, string> = {};
     if (!config.videoEnabled && !config.imageCaptureEnabled && !config.audioEnabled) {
-      newErrors.general = "请至少开启视频录制、音频录制或图片截取中的一项";
+      newErrors.general = tr("请至少开启视频录制、音频录制或图片截取中的一项", "Enable at least one of Video, Audio, or Snapshot capture");
     }
     if ((config.videoEnabled || config.audioEnabled) && (config.duration < 1 || config.duration > 86400)) {
-      newErrors.duration = "时长需在 1 秒至 24 小时之间";
+      newErrors.duration = tr("时长需在 1 秒至 24 小时之间", "Duration must be between 1s and 24h");
     }
     if (config.triggerInterval < 5 || config.triggerInterval > 86400) {
-      newErrors.triggerInterval = "触发间隔需在 5 秒至 24 小时之间";
+      newErrors.triggerInterval = tr("触发间隔需在 5 秒至 24 小时之间", "Interval must be between 5s and 24h");
     } else if ((config.videoEnabled || config.audioEnabled) && config.triggerInterval <= config.duration) {
-      newErrors.triggerInterval = "触发间隔必须大于录制时长";
+      newErrors.triggerInterval = tr("触发间隔必须大于录制时长", "Interval must be greater than recording duration");
     }
     if (config.storageEnabled) {
       if (!config.storagePath.trim()) {
-        newErrors.storagePath = "存储路径不能为空";
+        newErrors.storagePath = tr("存储路径不能为空", "Storage path is required");
       } else if (!/^\/[a-zA-Z0-9._/-]+$/.test(config.storagePath)) {
-        newErrors.storagePath = "路径格式非法";
+        newErrors.storagePath = tr("路径格式非法", "Invalid path format");
       }
     }
     setErrors(newErrors);
@@ -152,7 +154,7 @@ export const RecordingConfigModal: React.FC<RecordingConfigModalProps> = ({
                 <div className="rounded-lg bg-emerald-500/10 p-1.5">
                   <Video className="h-4 w-4 text-emerald-400" />
                 </div>
-                <h2 className="text-sm font-bold uppercase tracking-wider text-slate-100 font-mono">监控视频截取录制配置</h2>
+                <h2 className="text-sm font-bold uppercase tracking-wider text-slate-100 font-mono">{tr("监控视频截取录制配置", "Stream Capture & Recording Config")}</h2>
               </div>
               <button
                 onClick={onClose}
@@ -170,7 +172,7 @@ export const RecordingConfigModal: React.FC<RecordingConfigModalProps> = ({
                   <section className="flex flex-col h-full space-y-4">
                     <h3 className="flex items-center gap-2 font-mono text-[10px] font-bold uppercase tracking-[0.2em] text-slate-500">
                       <div className="h-1.5 w-1.5 rounded-full bg-emerald-500" />
-                      基础录制参数 (Basic Recording)
+                      {tr("基础录制参数 (Basic Recording)", "Basic Recording Parameters")}
                     </h3>
 
                     <div className="flex-1 space-y-5 rounded-xl border border-slate-800/50 bg-slate-950/50 p-5">
@@ -178,7 +180,7 @@ export const RecordingConfigModal: React.FC<RecordingConfigModalProps> = ({
                       <div className="flex items-center justify-between">
                         <div className="flex items-center gap-2">
                           <Video className={`h-4 w-4 ${config.videoEnabled ? "text-emerald-400" : "text-slate-600"}`} />
-                          <span className="text-xs font-semibold text-slate-200">视频录制</span>
+                          <span className="text-xs font-semibold text-slate-200">{tr("视频录制", "Video Recording")}</span>
                         </div>
                         <button
                           onClick={() => updateConfig({ videoEnabled: !config.videoEnabled })}
@@ -199,7 +201,7 @@ export const RecordingConfigModal: React.FC<RecordingConfigModalProps> = ({
                           <div className="space-y-3">
                             <label className="flex items-center justify-between">
                               <span className="font-mono text-[10px] uppercase tracking-widest text-slate-500">
-                                录制时长 (秒) <span className="text-red-500">*</span>
+                                {tr("录制时长 (秒)", "Duration (sec)")} <span className="text-red-500">*</span>
                               </span>
                               {errors.duration && <span className="text-[10px] text-red-400">{errors.duration}</span>}
                             </label>
@@ -233,7 +235,7 @@ export const RecordingConfigModal: React.FC<RecordingConfigModalProps> = ({
                         <div className="flex items-center justify-between">
                           <div className="flex items-center gap-2">
                             <Mic className={`h-4 w-4 ${config.audioEnabled ? "text-emerald-400" : "text-slate-600"}`} />
-                            <span className="text-xs font-semibold text-slate-200">音频录制</span>
+                            <span className="text-xs font-semibold text-slate-200">{tr("音频录制", "Audio Recording")}</span>
                           </div>
                           <button
                             onClick={() => {
@@ -271,7 +273,7 @@ export const RecordingConfigModal: React.FC<RecordingConfigModalProps> = ({
                             {micPermission === false && (
                               <div className="flex items-start gap-2 rounded-lg bg-red-950/20 p-2 text-[10px] text-red-400 border border-red-900/30">
                                 <AlertCircle className="h-3 w-3 shrink-0" />
-                                <span>麦克风权限缺失，请在浏览器设置中开启后重试。</span>
+                                <span>{tr("麦克风权限缺失，请在浏览器设置中开启后重试。", "Microphone permission missing. Please enable it in browser settings.")}</span>
                               </div>
                             )}
 
@@ -279,7 +281,7 @@ export const RecordingConfigModal: React.FC<RecordingConfigModalProps> = ({
                             <div className="space-y-3 pt-3 border-t border-slate-800/50">
                               <label className="flex items-center justify-between">
                                 <span className="font-mono text-[10px] uppercase tracking-widest text-slate-500">
-                                  录制时长 (秒) <span className="text-red-500">*</span>
+                                  {tr("录制时长 (秒)", "Duration (sec)")} <span className="text-red-500">*</span>
                                 </span>
                                 {errors.duration && <span className="text-[10px] text-red-400">{errors.duration}</span>}
                               </label>
@@ -314,7 +316,7 @@ export const RecordingConfigModal: React.FC<RecordingConfigModalProps> = ({
                         <div className="flex items-center justify-between pt-4">
                           <div className="flex items-center gap-2">
                             <Monitor className={`h-4 w-4 ${config.imageCaptureEnabled ? "text-emerald-400" : "text-slate-600"}`} />
-                            <span className="text-xs font-semibold text-slate-200">图片截取</span>
+                            <span className="text-xs font-semibold text-slate-200">{tr("图片截取", "Snapshot Capture")}</span>
                           </div>
                           <button
                             onClick={() => updateConfig({ imageCaptureEnabled: !config.imageCaptureEnabled })}
@@ -341,7 +343,7 @@ export const RecordingConfigModal: React.FC<RecordingConfigModalProps> = ({
                                   : "border border-slate-800 bg-slate-900 text-slate-500"
                                   }`}
                               >
-                                {quality === "SD" ? "标清 1080P" : quality === "HD" ? "高清 2K" : "超清 4K"}
+                                {quality === "SD" ? tr("标清 1080P", "SD 1080P") : quality === "HD" ? tr("高清 2K", "HD 2K") : tr("超清 4K", "UHD 4K")}
                               </button>
                             ))}
                           </motion.div>
@@ -358,7 +360,7 @@ export const RecordingConfigModal: React.FC<RecordingConfigModalProps> = ({
                   <section className="flex flex-col h-full space-y-4">
                     <h3 className="flex items-center gap-2 font-mono text-[10px] font-bold uppercase tracking-[0.2em] text-slate-500">
                       <div className="h-1.5 w-1.5 rounded-full bg-emerald-500" />
-                      触发规则配置 (Trigger Rules)
+                      {tr("触发规则配置 (Trigger Rules)", "Trigger Rules Configuration")}
                     </h3>
 
                     <div className="flex-1 space-y-5 rounded-xl border border-slate-800/50 bg-slate-950/50 p-5">
@@ -366,7 +368,7 @@ export const RecordingConfigModal: React.FC<RecordingConfigModalProps> = ({
                       <div className="space-y-3">
                         <label className="flex items-center justify-between">
                           <span className="font-mono text-[10px] uppercase tracking-widest text-slate-500">
-                            触发间隔 <span className="text-red-500">*</span>
+                            {tr("触发间隔", "Trigger Interval")} <span className="text-red-500">*</span>
                           </span>
                           {errors.triggerInterval && <span className="text-[10px] text-red-400">{errors.triggerInterval}</span>}
                         </label>
@@ -396,7 +398,7 @@ export const RecordingConfigModal: React.FC<RecordingConfigModalProps> = ({
                       {/* Time Range */}
                       <div className="space-y-3 pt-2">
                         <span className="font-mono text-[10px] uppercase tracking-widest text-slate-500">
-                          生效时段 <span className="text-red-500">*</span>
+                          {tr("生效时段", "Active Schedule")} <span className="text-red-500">*</span>
                         </span>
                         <div className="grid grid-cols-2 gap-3">
                           <div className="relative">
@@ -439,7 +441,7 @@ export const RecordingConfigModal: React.FC<RecordingConfigModalProps> = ({
                         <div className="flex items-center justify-between">
                           <div className="flex items-center gap-2">
                             <Folder className={`h-4 w-4 ${config.storageEnabled ? "text-emerald-400" : "text-slate-600"}`} />
-                            <span className="text-xs font-semibold text-slate-200">保存自动分析任务数据</span>
+                            <span className="text-xs font-semibold text-slate-200">{tr("保存自动分析任务数据", "Save Auto-Analysis Task Data")}</span>
                           </div>
                           <button
                             type="button"
@@ -466,7 +468,7 @@ export const RecordingConfigModal: React.FC<RecordingConfigModalProps> = ({
                           >
                             <label className="flex items-center justify-between">
                               <span className="font-mono text-[10px] uppercase tracking-widest text-slate-500">
-                                任务存储路径 <span className="text-red-500">*</span>
+                                {tr("任务存储路径", "Storage Path")} <span className="text-red-500">*</span>
                               </span>
                               {errors.storagePath && <span className="text-[10px] text-red-400">{errors.storagePath}</span>}
                             </label>
@@ -476,18 +478,18 @@ export const RecordingConfigModal: React.FC<RecordingConfigModalProps> = ({
                                 type="text"
                                 value={config.storagePath}
                                 onChange={e => updateConfig({ storagePath: e.target.value })}
-                                placeholder="请输入任务存储路径，如: /data/recordings"
+                                placeholder={tr("请输入任务存储路径，如: /data/recordings", "Enter storage path, e.g. /data/recordings")}
                                 className={`w-full rounded-lg border bg-slate-950 pl-10 pr-3 py-2 font-mono text-xs text-slate-100 focus:outline-none transition-colors ${errors.storagePath ? "border-red-500/50" : "border-slate-800 focus:border-emerald-500/50"
                                   }`}
                               />
                             </div>
                             <p className="text-[10px] text-slate-500 leading-normal">
-                              提示：开启后必须指定有效的存储路径，自动分析生成的素材将保存至该路径。
+                              {tr("提示：开启后必须指定有效的存储路径，自动分析生成的素材将保存至该路径。", "Note: A valid storage path is required when enabled; auto-captured assets will be saved there.")}
                             </p>
                           </motion.div>
                         ) : (
                           <p className="text-[10px] text-slate-500 leading-normal">
-                            提示：未开启保存，自动分析生成的分析数据和素材将仅在内存中缓存，页面刷新后将被清空。
+                            {tr("提示：未开启保存，自动分析生成的分析数据和素材将仅在内存中缓存，页面刷新后将被清空。", "Note: When disabled, auto-analysis results and assets are cached in memory only and cleared on refresh.")}
                           </p>
                         )}
                       </div>
@@ -523,7 +525,7 @@ export const RecordingConfigModal: React.FC<RecordingConfigModalProps> = ({
                 onClick={onClose}
                 className="flex-1 rounded-lg border border-slate-800 bg-slate-900 py-3 text-xs font-bold uppercase tracking-widest text-slate-400 transition-all hover:bg-slate-800 hover:text-slate-200"
               >
-                取消配置
+                {tr("取消配置", "Cancel")}
               </button>
               <button
                 type="button"
@@ -531,7 +533,7 @@ export const RecordingConfigModal: React.FC<RecordingConfigModalProps> = ({
                 className="flex-[2] flex items-center justify-center gap-2 rounded-lg bg-emerald-600 py-3 text-xs font-bold uppercase tracking-widest text-white shadow-lg shadow-emerald-500/20 transition-all hover:bg-emerald-500"
               >
                 <Save className="h-4 w-4" />
-                保存配置
+                {tr("保存配置", "Save Config")}
               </button>
             </div>
           </motion.div>

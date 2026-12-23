@@ -7,8 +7,9 @@ import dotenv from 'dotenv';
 
 dotenv.config();
 
-export default defineConfig(() => {
+export default defineConfig(({ mode }) => {
   const shouldDisableHmr = process.env.DISABLE_HMR === 'true';
+  const isCapacitor = mode === 'capacitor';
 
   return {
     plugins: [react(), tailwindcss()],
@@ -17,7 +18,7 @@ export default defineConfig(() => {
       'process.env.EZVIZ_APP_KEY': JSON.stringify(process.env.EZVIZ_APP_KEY || ""),
       'process.env.EZVIZ_APP_SECRET': JSON.stringify(process.env.EZVIZ_APP_SECRET || ""),
     },
-    base: '/ai/',
+    base: isCapacitor ? '/' : '/ai/',
     resolve: {
       alias: {
         '@': path.resolve(__dirname, '.'),
