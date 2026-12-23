@@ -3975,37 +3975,6 @@ export const AgentAnalysisPanel = React.forwardRef<AgentAnalysisPanelHandle, Age
           </div>
         )}
 
-        {/* 模型与素材模态兼容性提示 */}
-        {modalityWarning && (
-          <div
-            className={`mb-2.5 flex items-start justify-between gap-2 rounded-xl border px-3 py-2 text-[11px] leading-relaxed ${modalityWarning.severity === "error"
-                ? "border-rose-500/40 bg-rose-950/35 text-rose-200"
-                : "border-amber-500/40 bg-amber-950/30 text-amber-200"
-              }`}
-          >
-            <div className="flex items-start gap-2 min-w-0">
-              <AlertTriangle
-                className={`h-3.5 w-3.5 shrink-0 mt-0.5 ${modalityWarning.severity === "error" ? "text-rose-400" : "text-amber-400"
-                  }`}
-              />
-              <span>{modalityWarning.message}</span>
-            </div>
-            {modalityWarning.recommendedModel && !isAnalyzing && !activeRecordingTask && (
-              <button
-                type="button"
-                onClick={() => {
-                  window.dispatchEvent(
-                    new CustomEvent("request-switch-model", { detail: modalityWarning.recommendedModel })
-                  );
-                }}
-                className="shrink-0 rounded-lg border border-blue-400/40 bg-blue-600/25 px-2 py-1 text-[10px] font-semibold text-blue-200 hover:bg-blue-600/40 transition-colors cursor-pointer whitespace-nowrap"
-              >
-                切换 {modalityWarning.recommendedModel}
-              </button>
-            )}
-          </div>
-        )}
-
         {/* 全屏大图预览 */}
         <AnimatePresence>
           {showFullscreen && (
