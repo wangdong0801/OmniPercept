@@ -3,6 +3,12 @@ import { AlertCircle, Calendar, Clock, Folder, Mic, Monitor, Save, Video, X } fr
 import { AnimatePresence, motion } from "motion/react";
 import { RecordingConfig } from "../../types";
 import { useI18n } from "../../lib/i18n";
+import {
+  formatLocalDate,
+  loadRecordingConfigDraft,
+  normalizeRecordingConfig,
+  saveRecordingConfigDraft,
+} from "../../utils/recordingConfig";
 
 interface RecordingConfigModalProps {
   isOpen: boolean;
@@ -13,26 +19,6 @@ interface RecordingConfigModalProps {
   isActive?: boolean;
 }
 
-const DEFAULT_CONFIG: RecordingConfig = {
-  videoEnabled: true,
-  duration: 5, // 默认 5 秒
-  audioEnabled: false,
-  audioBitrate: 128,
-  imageCaptureEnabled: false,
-  imageQuality: "HD",
-  triggerInterval: 30, // 默认 30 秒
-  timeRange: {
-    startDate: new Date().toISOString().split("T")[0],
-    endDate: new Date(Date.now() + 7 * 24 * 60 * 60 * 1000).toISOString().split("T")[0],
-    startTime: "00:00",
-    endTime: "23:59",
-  },
-  storagePath: "", // 默认清空输入框
-  storageEnabled: false, // 默认不开启开关
-};
-
-const DRAFT_STORAGE_KEY = "recording_config_draft";
-
 export const RecordingConfigModal: React.FC<RecordingConfigModalProps> = ({
   isOpen,
   onClose,
@@ -42,32 +28,20 @@ export const RecordingConfigModal: React.FC<RecordingConfigModalProps> = ({
   isActive,
 }) => {
   const { tr } = useI18n();
-  const [config, setConfig] = useState<RecordingConfig>(() => {
-    const draft = localStorage.getItem(DRAFT_STORAGE_KEY);
-    if (draft) {
-      try {
-        return JSON.parse(draft);
-      } catch (e) {
-        return initialConfig || DEFAULT_CONFIG;
-      }
-    }
-    return initialConfig || DEFAULT_CONFIG;
-  });
+  const [config, setConfig] = useState<RecordingConfig>(() =>
+    initialConfig ? normalizeRecordingConfig(initialConfig).config : loadRecordingConfigDraft(),
+  );
 
   const [micPermission, setMicPermission] = useState<boolean | null>(null);
   const [errors, setErrors] = useState<Record<string, string>>({});
 
-  // 当弹窗打开时，如果传入了 initialConfig，则同步到 state
+  // 每次弹窗打开时重新同步最新配置（并自动修复已过期的历史草稿日期）
   useEffect(() => {
-    if (isOpen && initialConfig) {
-      setConfig(initialConfig);
+    if (isOpen) {
+      setConfig(initialConfig ? normalizeRecordingConfig(initialConfig).config : loadRecordingConfigDraft());
+      setErrors({});
     }
   }, [isOpen, initialConfig]);
-
-  // 保存草稿到本地存储
-  useEffect(() => {
-    localStorage.setItem(DRAFT_STORAGE_KEY, JSON.stringify(config));
-  }, [config]);
 
   // 监听 ESC 键
   useEffect(() => {
@@ -105,6 +79,13 @@ export const RecordingConfigModal: React.FC<RecordingConfigModalProps> = ({
     } else if ((config.videoEnabled || config.audioEnabled) && config.triggerInterval <= config.duration) {
       newErrors.triggerInterval = tr("触发间隔必须大于录制时长", "Interval must be greater than recording duration");
     }
+    if (!config.timeRange.startDate || !config.timeRange.endDate) {
+      newErrors.timeRange = tr("请设置完整的生效日期范围", "Start and end dates are required");
+    } else if (config.timeRange.startDate > config.timeRange.endDate) {
+      newErrors.timeRange = tr("结束日期不能早于开始日期", "End date cannot be earlier than start date");
+    } else if (config.timeRange.endDate < formatLocalDate()) {
+      newErrors.timeRange = tr("结束日期已过期，请重新选择", "End date is in the past");
+    }
     if (config.storageEnabled) {
       if (!config.storagePath.trim()) {
         newErrors.storagePath = tr("存储路径不能为空", "Storage path is required");
@@ -118,10 +99,11 @@ export const RecordingConfigModal: React.FC<RecordingConfigModalProps> = ({
 
   const handleSave = () => {
     if (validate()) {
-      // 如果任务已在运行，则更新运行中的任务配置
-      // 如果没有运行，则仅通过 useEffect 中的 draft 保存逻辑保存配置
+      const savedConfig = saveRecordingConfigDraft(config);
+      setConfig(savedConfig);
+      // 如果任务已在运行，则同步更新运行中的任务配置
       if (isActive) {
-        onSave(config);
+        onSave(savedConfig);
       }
       onClose();
     }
@@ -397,9 +379,12 @@ export const RecordingConfigModal: React.FC<RecordingConfigModalProps> = ({
 
                       {/* Time Range */}
                       <div className="space-y-3 pt-2">
-                        <span className="font-mono text-[10px] uppercase tracking-widest text-slate-500">
-                          {tr("生效时段", "Active Schedule")} <span className="text-red-500">*</span>
-                        </span>
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="font-mono text-[10px] uppercase tracking-widest text-slate-500">
+                            {tr("生效时段", "Active Schedule")} <span className="text-red-500">*</span>
+                          </span>
+                          {errors.timeRange && <span className="text-[10px] text-red-400">{errors.timeRange}</span>}
+                        </div>
                         <div className="grid grid-cols-2 gap-3">
                           <div className="relative">
                             <input

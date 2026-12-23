@@ -1,6 +1,11 @@
 import { AnalysisHistoryItem, ReviewStatus } from "../types";
 import { isValidHistoryItem, MAX_ARCHIVE_LENGTH } from "./analysisHistory";
 import { resolvePublicAssetUrl } from "../lib/assetUrl";
+import {
+  blobUrlToDataUrl,
+  extractVideoFirstFrame,
+  setCachedVideoFirstFrame,
+} from "./videoThumbnail";
 
 const DB_NAME = "ultronbot_archive_db";
 const DB_VERSION = 1;
@@ -59,6 +64,7 @@ function sanitizeHistoryItem(item: AnalysisHistoryItem): AnalysisHistoryItem {
     videos: (item.videos || []).map((v) => ({
       id: v.id,
       url: v.url,
+      poster: v.poster,
       rect: null,
     })),
     audios: (item.audios || []).map((a) => ({
@@ -226,6 +232,10 @@ function normalizeItemAssetUrls(item: AnalysisHistoryItem): AnalysisHistoryItem 
       ...c,
       image: resolvePublicAssetUrl(c.image),
     })),
+    videos: (item.videos || []).map((v) => ({
+      ...v,
+      poster: v.poster ? resolvePublicAssetUrl(v.poster) : v.poster,
+    })),
   };
 }
 
@@ -263,8 +273,62 @@ export async function saveHistoryArchiveItem(item: AnalysisHistoryItem): Promise
   }
 
   const sanitized = sanitizeHistoryItem(item);
+
+  // 为归档视频补全首帧封面，并将可持久化的本地 blob: 视频转为 data: URL（避免刷新页面后视频失效）
+  if (sanitized.videos.length > 0) {
+    sanitized.videos = await Promise.all(
+      sanitized.videos.map(async (v) => {
+        let poster = v.poster;
+        if (!poster && v.url) {
+          poster = (await extractVideoFirstFrame(v.url, 640)) || undefined;
+        }
+        let persistedUrl = v.url;
+        if (persistedUrl && persistedUrl.startsWith("blob:")) {
+          const dataUrl = await blobUrlToDataUrl(persistedUrl, 20 * 1024 * 1024);
+          if (dataUrl) {
+            persistedUrl = dataUrl;
+          }
+        }
+        if (poster && persistedUrl) {
+          setCachedVideoFirstFrame(persistedUrl, poster);
+        }
+        return {
+          ...v,
+          url: persistedUrl,
+          poster,
+        };
+      })
+    );
+  }
+
+  // 将可持久化的本地 blob: 音频转为 data: URL（避免刷新页面后历史音频失效无法播放）
+  if (sanitized.audios.length > 0) {
+    sanitized.audios = await Promise.all(
+      sanitized.audios.map(async (a) => {
+        let persistedUrl = a.url;
+        if (persistedUrl && persistedUrl.startsWith("blob:")) {
+          const dataUrl = await blobUrlToDataUrl(persistedUrl, 15 * 1024 * 1024);
+          if (dataUrl) {
+            persistedUrl = dataUrl;
+          }
+        }
+        return {
+          ...a,
+          url: persistedUrl,
+        };
+      })
+    );
+  }
+
   if (!sanitized.thumbnail && sanitized.captures.length > 0 && sanitized.captures[0].image) {
     sanitized.thumbnail = await generateThumbnail(sanitized.captures[0].image);
+  } else if (!sanitized.thumbnail && sanitized.videos.length > 0) {
+    const firstVideoPoster =
+      sanitized.videos[0].poster ||
+      (sanitized.videos[0].url ? (await extractVideoFirstFrame(sanitized.videos[0].url, 640)) || undefined : undefined);
+    if (firstVideoPoster) {
+      sanitized.thumbnail = (await generateThumbnail(firstVideoPoster, 400)) || firstVideoPoster;
+    }
   }
 
   if (!isIndexedDBAvailable()) {

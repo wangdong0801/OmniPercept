@@ -22,6 +22,8 @@ import { AnimatePresence, motion } from "motion/react";
 import { AiWorkspaceTab, OfflineAssetItem } from "../../types";
 import { useI18n } from "../../lib/i18n";
 import { useAdaptiveLayout } from "../../lib/useAdaptiveLayout";
+import { extractVideoFirstFrame } from "../../utils/videoThumbnail";
+import { VideoThumbnail } from "../common/VideoThumbnail";
 
 interface OfflineAnalysisPanelProps {
   assets: OfflineAssetItem[];
@@ -32,6 +34,43 @@ interface OfflineAnalysisPanelProps {
 }
 
 const createAssetId = () => `asset_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
+
+const VIDEO_EXT_MIME_MAP: Record<string, string> = {
+  mp4: "video/mp4",
+  m4v: "video/mp4",
+  webm: "video/webm",
+  mov: "video/quicktime",
+  mkv: "video/x-matroska",
+  avi: "video/x-msvideo",
+  flv: "video/x-flv",
+  "3gp": "video/3gpp",
+  ogv: "video/ogg",
+};
+
+const IMAGE_EXT_MIME_MAP: Record<string, string> = {
+  jpg: "image/jpeg",
+  jpeg: "image/jpeg",
+  png: "image/png",
+  webp: "image/webp",
+  gif: "image/gif",
+  bmp: "image/bmp",
+  svg: "image/svg+xml",
+};
+
+const AUDIO_EXT_MIME_MAP: Record<string, string> = {
+  mp3: "audio/mpeg",
+  wav: "audio/wav",
+  m4a: "audio/mp4",
+  aac: "audio/aac",
+  ogg: "audio/ogg",
+  flac: "audio/flac",
+};
+
+const resolveUploadedMimeType = (fileType: string, fileName: string): string => {
+  if (fileType && fileType.trim()) return fileType;
+  const ext = fileName.split(".").pop()?.toLowerCase() || "";
+  return VIDEO_EXT_MIME_MAP[ext] || IMAGE_EXT_MIME_MAP[ext] || AUDIO_EXT_MIME_MAP[ext] || "";
+};
 
 export const OfflineAnalysisPanel: React.FC<OfflineAnalysisPanelProps> = ({
   assets,
@@ -191,17 +230,21 @@ export const OfflineAnalysisPanel: React.FC<OfflineAnalysisPanelProps> = ({
     setError(null);
     Array.from(files).forEach((file) => {
       const reader = new FileReader();
-      reader.onload = () => {
+      reader.onload = async () => {
         const ext = file.name.split(".").pop()?.toLowerCase() || "jpg";
-        const mimeType = file.type || "image/jpeg";
+        const mimeType = resolveUploadedMimeType(file.type, file.name) || "image/jpeg";
+        const dataUrl = String(reader.result || "");
+        const isVideo = mimeType.startsWith("video/");
+        const poster = isVideo && dataUrl ? (await extractVideoFirstFrame(dataUrl, 640)) || undefined : undefined;
         const asset: OfflineAssetItem = {
           id: createAssetId(),
-          type: "capture",
+          type: isVideo ? "upload" : "capture",
           name: `现场拍摄_${new Date().toLocaleTimeString("zh-CN")}.${ext}`,
           mimeType,
-          dataUrl: String(reader.result || ""),
+          dataUrl,
+          poster,
           createdAt: new Date().toISOString(),
-          sourceLabel: "现场拍摄",
+          sourceLabel: isVideo ? "现场拍摄-视频" : "现场拍摄",
         };
         onAddAsset(asset);
       };
@@ -261,19 +304,27 @@ export const OfflineAnalysisPanel: React.FC<OfflineAnalysisPanelProps> = ({
     if (!files || files.length === 0) return;
     Array.from(files).forEach((file) => {
       const reader = new FileReader();
-      reader.onload = () => {
+      reader.onload = async () => {
+        const dataUrl = String(reader.result || "");
+        const mimeType = resolveUploadedMimeType(file.type, file.name);
         let sourceLabel = "文件上传";
-        if (file.type.startsWith("image/")) sourceLabel = "文件上传-图片";
-        else if (file.type.startsWith("audio/")) sourceLabel = "文件上传-音频";
-        else if (file.type.startsWith("video/")) sourceLabel = "文件上传-视频";
+        if (mimeType.startsWith("image/")) sourceLabel = "文件上传-图片";
+        else if (mimeType.startsWith("audio/")) sourceLabel = "文件上传-音频";
+        else if (mimeType.startsWith("video/")) sourceLabel = "文件上传-视频";
         else sourceLabel = "文件上传-文档";
+
+        let poster: string | undefined;
+        if (mimeType.startsWith("video/") && dataUrl) {
+          poster = (await extractVideoFirstFrame(dataUrl, 640)) || undefined;
+        }
 
         const asset: OfflineAssetItem = {
           id: createAssetId(),
           type: "upload",
           name: file.name,
-          mimeType: file.type,
-          dataUrl: String(reader.result || ""),
+          mimeType,
+          dataUrl,
+          poster,
           createdAt: new Date().toISOString(),
           sourceLabel,
         };
@@ -556,7 +607,7 @@ export const OfflineAnalysisPanel: React.FC<OfflineAnalysisPanelProps> = ({
       {isCameraActive && (
         <div className="space-y-4 rounded-2xl border border-slate-800 bg-slate-950/80 p-4 shrink-0">
           <div className="relative overflow-hidden rounded-2xl border border-slate-800 bg-black">
-            <video ref={videoRef} autoPlay playsInline className="aspect-video w-full object-cover" />
+            <video ref={videoRef} autoPlay muted playsInline className="aspect-video w-full object-cover" />
             <div className="absolute left-3 top-3 rounded-full bg-red-500/90 px-2.5 py-0.5 text-[10px] font-semibold text-white">
               {tr("摄像头已连接", "Camera Connected")}
             </div>
@@ -644,15 +695,17 @@ export const OfflineAnalysisPanel: React.FC<OfflineAnalysisPanelProps> = ({
                             referrerPolicy="no-referrer"
                           />
                         ) : isVideo ? (
-                          <div className="flex h-full w-full items-center justify-center bg-slate-900">
-                            <video
+                          <div className="relative flex h-full w-full items-center justify-center bg-slate-950">
+                            <VideoThumbnail
                               src={asset.dataUrl}
-                              playsInline
-                              className="h-full w-full object-cover opacity-50"
+                              poster={asset.poster}
+                              alt={asset.name}
+                              className="h-full w-full object-cover transition-transform duration-500 group-hover:scale-105"
                             />
-                            <div className="absolute inset-0 flex items-center justify-center">
-                              <div className="rounded-full bg-white/10 p-2 backdrop-blur-md transition-all duration-300 group-hover:scale-110 group-hover:bg-white/20">
-                                <Play className="h-4 w-4 text-white" />
+                            <div className="pointer-events-none absolute inset-0 bg-gradient-to-t from-black/45 via-black/10 to-transparent" />
+                            <div className="pointer-events-none absolute inset-0 flex items-center justify-center">
+                              <div className="flex h-8 w-8 items-center justify-center rounded-full bg-blue-600/85 text-white shadow-lg ring-1 ring-white/20 backdrop-blur-xs transition-all duration-300 group-hover:scale-110">
+                                <Play className="h-3.5 w-3.5 fill-current ml-0.5" />
                               </div>
                             </div>
                           </div>
@@ -723,15 +776,17 @@ export const OfflineAnalysisPanel: React.FC<OfflineAnalysisPanelProps> = ({
                             referrerPolicy="no-referrer"
                           />
                         ) : isVideo ? (
-                          <div className="flex h-full w-full items-center justify-center bg-slate-900">
-                            <video
+                          <div className="relative flex h-full w-full items-center justify-center bg-slate-950">
+                            <VideoThumbnail
                               src={asset.dataUrl}
-                              playsInline
-                              className="h-full w-full object-cover opacity-50"
+                              poster={asset.poster}
+                              alt={asset.name}
+                              className="h-full w-full object-cover"
                             />
-                            <div className="absolute inset-0 flex items-center justify-center">
-                              <div className="rounded-full bg-white/20 p-1.5 backdrop-blur-md">
-                                <Play className="h-3.5 w-3.5 text-white" />
+                            <div className="pointer-events-none absolute inset-0 bg-gradient-to-t from-black/45 via-black/10 to-transparent" />
+                            <div className="pointer-events-none absolute inset-0 flex items-center justify-center">
+                              <div className="flex h-8 w-8 items-center justify-center rounded-full bg-blue-600/85 text-white shadow-md ring-1 ring-white/20 backdrop-blur-xs">
+                                <Play className="h-3.5 w-3.5 fill-current ml-0.5" />
                               </div>
                             </div>
                           </div>
@@ -813,6 +868,7 @@ export const OfflineAnalysisPanel: React.FC<OfflineAnalysisPanelProps> = ({
               ) : previewAsset.mimeType.startsWith("video/") ? (
                 <video
                   src={previewAsset.dataUrl}
+                  poster={previewAsset.poster}
                   controls
                   autoPlay
                   playsInline

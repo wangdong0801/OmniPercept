@@ -26,30 +26,21 @@ import {
   saveHistoryArchiveItem,
 } from "../../utils/historyArchiveDb";
 import { pretranslateRecordOppositeLang } from "../../utils/historyTranslation";
+import { extractVideoFirstFrame } from "../../utils/videoThumbnail";
+import {
+  isWithinRecordingTimeRange,
+  loadRecordingConfigDraft,
+  normalizeRecordingConfig,
+} from "../../utils/recordingConfig";
+import {
+  evaluateModelModalityCompatibility,
+  getSelectedModelName,
+} from "../../utils/modelModality";
 
 type RealtimeStatus = "idle" | "connecting" | "ready" | "error";
 
 const STORAGE_KEY = "ai_analysis_stream_config";
 const ACTIVE_TASK_KEY = "active_recording_task";
-const DRAFT_CONFIG_KEY = "recording_config_draft";
-
-const DEFAULT_RECORDING_CONFIG: RecordingConfig = {
-  videoEnabled: true,
-  duration: 300,
-  audioEnabled: false,
-  audioBitrate: 128,
-  imageCaptureEnabled: false,
-  imageQuality: "HD",
-  triggerInterval: 10,
-  timeRange: {
-    startDate: new Date().toISOString().split("T")[0],
-    endDate: new Date(Date.now() + 7 * 24 * 60 * 60 * 1000).toISOString().split("T")[0],
-    startTime: "00:00",
-    endTime: "23:59",
-  },
-  storagePath: "",
-  storageEnabled: false,
-};
 
 const getPreferredTemplate = (templates: AgentTemplate[], mode: "offline" | "realtime") =>
   templates.find((template) => template.supportedModes.includes(mode)) || templates[0];
@@ -250,36 +241,51 @@ export const AiAnalysisWorkspace: React.FC<AiAnalysisWorkspaceProps> = ({
     trace: null as AgentAnalysisTrace | null,
     result: null as AgentAnalysisResult | null,
     captures: [] as { id: string; image: string; rect: DOMRect | null }[],
-    videos: [] as { id: string; url: string; rect: DOMRect | null }[],
+    videos: [] as { id: string; url: string; poster?: string; rect: DOMRect | null }[],
     audios: [] as { id: string; url: string; rect: DOMRect | null }[],
   });
 
   const currentTrace = activeTab === "offline" ? offlineState.trace : realtimeState.trace;
   const currentResult = activeTab === "offline" ? offlineState.result : realtimeState.result;
   const currentIsAnalyzing = activeTab === "offline" ? offlineState.isAnalyzing : realtimeState.isAnalyzing;
-  const currentCaptures =
-    activeTab === "offline"
-      ? offlineAssets
-          .filter((item) => item.mimeType.startsWith("image/") || item.type === "capture")
-          .map((item) => ({ id: item.id, image: item.dataUrl, rect: null }))
-      : realtimeState.captures;
-  const currentVideos =
-    activeTab === "offline"
-      ? offlineAssets
-          .filter((item) => item.mimeType.startsWith("video/"))
-          .map((item) => ({ id: item.id, url: item.dataUrl, rect: null }))
-      : realtimeState.videos;
-  const currentAudios =
-    activeTab === "offline"
-      ? offlineAssets
-          .filter((item) => item.mimeType.startsWith("audio/") || item.type === "audio")
-          .map((item) => ({ id: item.id, url: item.dataUrl, rect: null }))
-      : realtimeState.audios;
+  const offlineMappedAssets = useMemo(
+    () => ({
+      captures: offlineAssets
+        .filter((item) => item.mimeType.startsWith("image/") || item.type === "capture")
+        .map((item) => ({ id: item.id, image: item.dataUrl, rect: null })),
+      videos: offlineAssets
+        .filter(
+          (item) =>
+            item.mimeType.startsWith("video/") ||
+            /\.(mp4|webm|mov|mkv|avi|flv|m4v|3gp|ogv)$/i.test(item.name || "")
+        )
+        .map((item) => ({ id: item.id, url: item.dataUrl, poster: item.poster, rect: null })),
+      audios: offlineAssets
+        .filter((item) => item.mimeType.startsWith("audio/") || item.type === "audio")
+        .map((item) => ({ id: item.id, url: item.dataUrl, rect: null })),
+    }),
+    [offlineAssets],
+  );
+
+  const currentCaptures = activeTab === "offline" ? offlineMappedAssets.captures : realtimeState.captures;
+  const currentVideos = activeTab === "offline" ? offlineMappedAssets.videos : realtimeState.videos;
+  const currentAudios = activeTab === "offline" ? offlineMappedAssets.audios : realtimeState.audios;
 
   const assetsRef = useRef({ captures: currentCaptures, videos: currentVideos, audios: currentAudios });
   useEffect(() => {
     assetsRef.current = { captures: currentCaptures, videos: currentVideos, audios: currentAudios };
   }, [currentCaptures, currentVideos, currentAudios]);
+
+  const assetsByModeRef = useRef({
+    offline: offlineMappedAssets,
+    realtime: { captures: realtimeState.captures, videos: realtimeState.videos, audios: realtimeState.audios },
+  });
+  useEffect(() => {
+    assetsByModeRef.current = {
+      offline: offlineMappedAssets,
+      realtime: { captures: realtimeState.captures, videos: realtimeState.videos, audios: realtimeState.audios },
+    };
+  }, [offlineMappedAssets, realtimeState.captures, realtimeState.videos, realtimeState.audios]);
 
   const realtimePanelRef = useRef<RealtimeAnalysisPanelHandle>(null);
   const agentPanelRef = useRef<AgentAnalysisPanelHandle>(null);
@@ -292,6 +298,10 @@ export const AiAnalysisWorkspace: React.FC<AiAnalysisWorkspaceProps> = ({
     } catch {}
     return null;
   });
+  const activeRecordingTaskRef = useRef<RecordingTask | null>(null);
+  useEffect(() => {
+    activeRecordingTaskRef.current = activeRecordingTask;
+  }, [activeRecordingTask]);
 
   // 页面关闭 / 隐藏卸载时主动清理残留标记并停止录制，确保重新打开默认处于关闭状态
   useEffect(() => {
@@ -312,8 +322,12 @@ export const AiAnalysisWorkspace: React.FC<AiAnalysisWorkspaceProps> = ({
   }, []);
 
   const updateCurrentTrace = useCallback(
-    (newTrace: AgentAnalysisTrace | null | ((prev: AgentAnalysisTrace | null) => AgentAnalysisTrace | null)) => {
-      if (activeTab === "offline") {
+    (
+      newTrace: AgentAnalysisTrace | null | ((prev: AgentAnalysisTrace | null) => AgentAnalysisTrace | null),
+      targetTab?: AiWorkspaceTab,
+    ) => {
+      const mode = targetTab || activeTab;
+      if (mode === "offline") {
         setOfflineState((prev) => ({
           ...prev,
           trace: typeof newTrace === "function" ? newTrace(prev.trace) : newTrace,
@@ -329,8 +343,9 @@ export const AiAnalysisWorkspace: React.FC<AiAnalysisWorkspaceProps> = ({
   );
 
   const updateCurrentResult = useCallback(
-    (newResult: AgentAnalysisResult | null) => {
-      if (activeTab === "offline") {
+    (newResult: AgentAnalysisResult | null, targetTab?: AiWorkspaceTab) => {
+      const mode = targetTab || activeTab;
+      if (mode === "offline") {
         setOfflineState((prev) => ({ ...prev, result: newResult }));
       } else {
         setRealtimeState((prev) => ({ ...prev, result: newResult }));
@@ -340,8 +355,9 @@ export const AiAnalysisWorkspace: React.FC<AiAnalysisWorkspaceProps> = ({
   );
 
   const updateCurrentIsAnalyzing = useCallback(
-    (analyzing: boolean) => {
-      if (activeTab === "offline") {
+    (analyzing: boolean, targetTab?: AiWorkspaceTab) => {
+      const mode = targetTab || activeTab;
+      if (mode === "offline") {
         setOfflineState((prev) => ({ ...prev, isAnalyzing: analyzing }));
       } else {
         setRealtimeState((prev) => ({ ...prev, isAnalyzing: analyzing }));
@@ -361,15 +377,7 @@ export const AiAnalysisWorkspace: React.FC<AiAnalysisWorkspaceProps> = ({
     if (activeRecordingTask?.config) {
       return activeRecordingTask.config;
     }
-    const draft = localStorage.getItem(DRAFT_CONFIG_KEY);
-    if (draft) {
-      try {
-        return JSON.parse(draft);
-      } catch {
-        return DEFAULT_RECORDING_CONFIG;
-      }
-    }
-    return DEFAULT_RECORDING_CONFIG;
+    return loadRecordingConfigDraft();
   }, [activeRecordingTask]);
 
   const resetAnalysisState = useCallback(
@@ -435,15 +443,7 @@ export const AiAnalysisWorkspace: React.FC<AiAnalysisWorkspaceProps> = ({
 
   const handleStartRecordingTask = useCallback(() => {
     if (realtimeStatus !== "ready") return;
-    const draft = localStorage.getItem(DRAFT_CONFIG_KEY);
-    let config = DEFAULT_RECORDING_CONFIG;
-    if (draft) {
-      try {
-        config = JSON.parse(draft);
-      } catch (e) {
-        console.error("Failed to parse draft config:", e);
-      }
-    }
+    const config = loadRecordingConfigDraft();
 
     const newTask: RecordingTask = {
       id: Math.random().toString(36).substr(2, 9),
@@ -506,7 +506,7 @@ export const AiAnalysisWorkspace: React.FC<AiAnalysisWorkspaceProps> = ({
             await new Promise<void>((resolve, reject) => {
               const startTimeout = window.setTimeout(async () => {
                 try {
-                  if (!realtimePanelRef.current || !activeRecordingTask) {
+                  if (!realtimePanelRef.current || (!activeRecordingTaskRef.current && !force)) {
                     resolve();
                     return;
                   }
@@ -521,13 +521,23 @@ export const AiAnalysisWorkspace: React.FC<AiAnalysisWorkspaceProps> = ({
                     await new Promise((r) => {
                       const videoStopTimeout = window.setTimeout(async () => {
                         try {
-                          if (realtimePanelRef.current && activeRecordingTask) {
+                          if (realtimePanelRef.current && (activeRecordingTaskRef.current || force)) {
                             const videoUrl = await realtimePanelRef.current.stopRecording();
                             if (videoUrl) {
+                              const vidId = `vid_${Date.now()}`;
                               setRealtimeState((prev) => ({
                                 ...prev,
-                                videos: [...prev.videos, { id: `vid_${Date.now()}`, url: videoUrl, rect }],
+                                videos: [...prev.videos, { id: vidId, url: videoUrl, rect }],
                               }));
+                              extractVideoFirstFrame(videoUrl, 640).then((poster) => {
+                                if (!poster) return;
+                                setRealtimeState((prev) => ({
+                                  ...prev,
+                                  videos: prev.videos.map((v) =>
+                                    v.id === vidId && !v.poster ? { ...v, poster } : v
+                                  ),
+                                }));
+                              });
                             }
                           }
                         } catch (e) {
@@ -539,7 +549,7 @@ export const AiAnalysisWorkspace: React.FC<AiAnalysisWorkspaceProps> = ({
                     });
                   }
 
-                  if (recordingConfig.audioEnabled && activeRecordingTask) {
+                  if (recordingConfig.audioEnabled && (activeRecordingTaskRef.current || force)) {
                     await realtimePanelRef.current.startRecording({
                       video: false,
                       audio: true,
@@ -548,7 +558,7 @@ export const AiAnalysisWorkspace: React.FC<AiAnalysisWorkspaceProps> = ({
 
                     const audioStopTimeout = window.setTimeout(async () => {
                       try {
-                        if (realtimePanelRef.current && activeRecordingTask) {
+                        if (realtimePanelRef.current && (activeRecordingTaskRef.current || force)) {
                           const audioUrl = await realtimePanelRef.current.stopRecording();
                           if (audioUrl) {
                             setRealtimeState((prev) => ({
@@ -583,9 +593,68 @@ export const AiAnalysisWorkspace: React.FC<AiAnalysisWorkspaceProps> = ({
     [activeTab, resolveRecordingConfig, activeRecordingTask],
   );
 
+  const getActiveModalityIssue = useCallback(
+    (overrideModalities?: { hasImage: boolean; hasVideo: boolean; hasAudio: boolean; hasDocument?: boolean }) => {
+      if (overrideModalities) {
+        return evaluateModelModalityCompatibility({
+          aiMode,
+          modelName: getSelectedModelName(),
+          hasImage: overrideModalities.hasImage,
+          hasVideo: overrideModalities.hasVideo,
+          hasAudio: overrideModalities.hasAudio,
+          hasDocument: overrideModalities.hasDocument,
+          tr,
+        });
+      }
+
+      if (activeTab === "offline") {
+        const hasImage = offlineAssets.some((a) => a.mimeType.startsWith("image/"));
+        const hasVideo = offlineAssets.some(
+          (a) => a.mimeType.startsWith("video/") || /\.(mp4|webm|mov|mkv|avi|flv|m4v|3gp|ogv)$/i.test(a.name || ""),
+        );
+        const hasAudio = offlineAssets.some((a) => a.mimeType.startsWith("audio/") || a.type === "audio");
+        const hasDocument = offlineAssets.some(
+          (a) => !a.mimeType.startsWith("image/") && !a.mimeType.startsWith("video/") && !a.mimeType.startsWith("audio/"),
+        );
+        return evaluateModelModalityCompatibility({
+          aiMode,
+          modelName: getSelectedModelName(),
+          hasImage,
+          hasVideo,
+          hasAudio,
+          hasDocument,
+          tr,
+        });
+      }
+
+      const { captures, videos, audios } = assetsRef.current;
+      return evaluateModelModalityCompatibility({
+        aiMode,
+        modelName: getSelectedModelName(),
+        hasImage: captures.length > 0,
+        hasVideo: videos.length > 0,
+        hasAudio: audios.length > 0,
+        tr,
+      });
+    },
+    [aiMode, activeTab, offlineAssets, tr],
+  );
+
   const handleStartAnalysisOnly = useCallback(
     (force = false) => {
-      if (!activeRecordingTask && !force) return;
+      if (!activeRecordingTaskRef.current && !force) return;
+
+      // 模型与当前素材模态不兼容（需要更换模型）时，立刻停下来，绝不继续执行分析
+      const modalityIssue = getActiveModalityIssue();
+      if (modalityIssue) {
+        console.warn("[AiWorkspace] Halting analysis due to model modality mismatch:", modalityIssue.message);
+        if (activeRecordingTaskRef.current) {
+          handleStopRecordingTask({ clearAssets: false, clearAnalysis: true });
+        } else {
+          updateCurrentIsAnalyzing(false);
+        }
+        return;
+      }
 
       try {
         updateCurrentIsAnalyzing(true);
@@ -601,7 +670,7 @@ export const AiAnalysisWorkspace: React.FC<AiAnalysisWorkspaceProps> = ({
         updateCurrentIsAnalyzing(false);
       }
     },
-    [activeRecordingTask, updateCurrentIsAnalyzing, updateCurrentResult, updateCurrentTrace],
+    [getActiveModalityIssue, handleStopRecordingTask, updateCurrentIsAnalyzing, updateCurrentResult, updateCurrentTrace],
   );
 
   const handleCaptureAndStart = useCallback(
@@ -614,6 +683,11 @@ export const AiAnalysisWorkspace: React.FC<AiAnalysisWorkspaceProps> = ({
   );
 
   const handleManualStart = useCallback(() => {
+    if (getActiveModalityIssue()) {
+      updateCurrentIsAnalyzing(false);
+      return;
+    }
+
     if (activeTab === "offline") {
       if (!canAnalyze || currentIsAnalyzing) return;
 
@@ -630,6 +704,7 @@ export const AiAnalysisWorkspace: React.FC<AiAnalysisWorkspaceProps> = ({
     activeTab,
     canAnalyze,
     currentIsAnalyzing,
+    getActiveModalityIssue,
     handleStartAnalysisOnly,
     updateCurrentIsAnalyzing,
     updateCurrentResult,
@@ -637,8 +712,9 @@ export const AiAnalysisWorkspace: React.FC<AiAnalysisWorkspaceProps> = ({
   ]);
 
   const handleSaveRecordingTask = useCallback(
-    (config: RecordingConfig) => {
+    (rawConfig: RecordingConfig) => {
       if (realtimeStatus !== "ready") return;
+      const { config } = normalizeRecordingConfig(rawConfig);
       const isNew = !activeRecordingTask;
       const newTask: RecordingTask = {
         id: activeRecordingTask?.id || Math.random().toString(36).substr(2, 9),
@@ -671,46 +747,21 @@ export const AiAnalysisWorkspace: React.FC<AiAnalysisWorkspaceProps> = ({
       return;
     }
 
-    const interval = activeRecordingTask.config.triggerInterval * 1000;
+    const interval = Math.max(5, activeRecordingTask.config.triggerInterval) * 1000;
     const startTime = new Date(activeRecordingTask.startedAt).getTime();
 
     const updateTimer = async () => {
-      if (!activeRecordingTask) return;
+      if (!activeRecordingTaskRef.current) return;
 
       const now = Date.now();
-      const elapsed = now - startTime;
+      const elapsed = Math.max(0, now - startTime);
 
       const nextSlot = Math.floor(elapsed / interval) + 1;
       const targetTime = startTime + nextSlot * interval;
       setNextTriggerTime(targetTime);
 
       const config = activeRecordingTask.config;
-      let isWithinRange = true;
-      if (config.timeRange) {
-        const nowDate = new Date();
-        const year = nowDate.getFullYear();
-        const month = String(nowDate.getMonth() + 1).padStart(2, "0");
-        const day = String(nowDate.getDate()).padStart(2, "0");
-        const currentDateStr = `${year}-${month}-${day}`;
-
-        if (config.timeRange.startDate && currentDateStr < config.timeRange.startDate) {
-          isWithinRange = false;
-        }
-        if (config.timeRange.endDate && currentDateStr > config.timeRange.endDate) {
-          isWithinRange = false;
-        }
-
-        const hours = String(nowDate.getHours()).padStart(2, "0");
-        const minutes = String(nowDate.getMinutes()).padStart(2, "0");
-        const currentTimeStr = `${hours}:${minutes}`;
-
-        if (config.timeRange.startTime && currentTimeStr < config.timeRange.startTime) {
-          isWithinRange = false;
-        }
-        if (config.timeRange.endTime && currentTimeStr > config.timeRange.endTime) {
-          isWithinRange = false;
-        }
-      }
+      const isWithinRange = isWithinRecordingTimeRange(config.timeRange, new Date(now));
 
       const diff = Math.max(0, Math.ceil((targetTime - now) / 1000));
       setCountdown(isWithinRange ? diff : -1);
@@ -718,12 +769,11 @@ export const AiAnalysisWorkspace: React.FC<AiAnalysisWorkspaceProps> = ({
       const currentSlotTriggerTime = startTime + Math.floor(elapsed / interval) * interval;
 
       if (currentSlotTriggerTime >= startTime && lastTriggeredTimeRef.current !== currentSlotTriggerTime) {
-        lastTriggeredTimeRef.current = currentSlotTriggerTime;
-
         if (!isWithinRange) {
-          console.log("[AiWorkspace] Skipping auto trigger because current time is outside task timeRange");
           return;
         }
+
+        lastTriggeredTimeRef.current = currentSlotTriggerTime;
 
         try {
           if (pendingTemplateRef.current) {
@@ -735,12 +785,19 @@ export const AiAnalysisWorkspace: React.FC<AiAnalysisWorkspaceProps> = ({
 
           const runCycle = async () => {
             try {
-              if (!activeRecordingTask) return;
+              if (!activeRecordingTaskRef.current) return;
               await handleCaptureOnly();
               await new Promise((resolve) => setTimeout(resolve, 300));
-              if (activeRecordingTask) {
-                handleStartAnalysisOnly();
+              if (!activeRecordingTaskRef.current) return;
+
+              const modalityIssue = getActiveModalityIssue();
+              if (modalityIssue) {
+                console.warn("[AiWorkspace] Stopping auto-analysis due to model modality mismatch:", modalityIssue.message);
+                handleStopRecordingTask({ clearAssets: false, clearAnalysis: true });
+                return;
               }
+
+              handleStartAnalysisOnly();
             } catch (err) {
               console.error("[AiWorkspace] Auto cycle execution failed:", err);
             }
@@ -757,7 +814,14 @@ export const AiAnalysisWorkspace: React.FC<AiAnalysisWorkspaceProps> = ({
     updateTimer();
 
     return () => clearInterval(timer);
-  }, [activeRecordingTask, currentIsAnalyzing, handleCaptureAndStart]);
+  }, [
+    activeRecordingTask,
+    getActiveModalityIssue,
+    handleCaptureOnly,
+    handleStartAnalysisOnly,
+    handleStopRecordingTask,
+    resetAnalysisState,
+  ]);
 
   useEffect(() => {
     if (!currentIsAnalyzing && pendingTemplate && !activeRecordingTask) {
@@ -851,10 +915,18 @@ export const AiAnalysisWorkspace: React.FC<AiAnalysisWorkspaceProps> = ({
   }, []);
 
   const handleManualVideo = useCallback((url: string, rect: DOMRect | null) => {
+    const vidId = `vid_${Date.now()}`;
     setRealtimeState((prev) => ({
       ...prev,
-      videos: [...prev.videos, { id: `vid_${Date.now()}`, url, rect }],
+      videos: [...prev.videos, { id: vidId, url, rect }],
     }));
+    extractVideoFirstFrame(url, 640).then((poster) => {
+      if (!poster) return;
+      setRealtimeState((prev) => ({
+        ...prev,
+        videos: prev.videos.map((v) => (v.id === vidId && !v.poster ? { ...v, poster } : v)),
+      }));
+    });
   }, []);
 
   const handleManualAudio = useCallback((url: string, rect: DOMRect | null) => {
@@ -903,6 +975,7 @@ export const AiAnalysisWorkspace: React.FC<AiAnalysisWorkspaceProps> = ({
             name: `视频素材_${vid.id.split("_")[1] || "restore"}.mp4`,
             mimeType: "video/mp4",
             dataUrl: vid.url,
+            poster: vid.poster || (!item.captures?.length ? item.thumbnail : undefined),
             createdAt: new Date(item.timestamp).toISOString(),
             sourceLabel: "历史恢复-视频",
           });
@@ -941,9 +1014,14 @@ export const AiAnalysisWorkspace: React.FC<AiAnalysisWorkspaceProps> = ({
 
   const handleSimulationComplete = useCallback(
     (simResult: AgentAnalysisResult, simTrace: AgentAnalysisTrace, dynamicThinkingLogs?: string[]) => {
-      updateCurrentIsAnalyzing(false);
-      updateCurrentResult(simResult);
-      updateCurrentTrace(simTrace);
+      // 严格按本次任务发起时的所属模式（simTrace.mode）回写状态与归档，
+      // 避免离线分析运行期间切换到实时分析（或反之）导致结果串台
+      const targetMode: AiWorkspaceTab =
+        simTrace.mode === "offline" || simTrace.mode === "realtime" ? simTrace.mode : activeTab;
+
+      updateCurrentIsAnalyzing(false, targetMode);
+      updateCurrentResult(simResult, targetMode);
+      updateCurrentTrace(simTrace, targetMode);
 
       const now = Date.now();
       const startedTs = simTrace.startedAt ? Date.parse(simTrace.startedAt) : NaN;
@@ -955,22 +1033,25 @@ export const AiAnalysisWorkspace: React.FC<AiAnalysisWorkspaceProps> = ({
         localStorage.getItem("selected_qwen_model") ||
         localStorage.getItem("ai_model_name") ||
         "qwen4-max";
+      const modeAssets = assetsByModeRef.current[targetMode];
+      const resolvedTemplateId = simTrace.templateId || selectedTemplate.id;
+      const resolvedTemplateName = simTrace.templateName || selectedTemplate.name;
 
       const newItem: AnalysisHistoryItem = {
         id: simTrace.id,
         timestamp: now,
-        templateId: selectedTemplate.id,
-        templateName: selectedTemplate.name,
-        mode: activeTab,
-        captures: [...assetsRef.current.captures],
-        videos: [...assetsRef.current.videos],
-        audios: [...assetsRef.current.audios],
+        templateId: resolvedTemplateId,
+        templateName: resolvedTemplateName,
+        mode: targetMode,
+        captures: [...modeAssets.captures],
+        videos: [...modeAssets.videos],
+        audios: [...modeAssets.audios],
         trace: simTrace,
         result: simResult,
         thinkingLogs:
           dynamicThinkingLogs && dynamicThinkingLogs.length > 0
             ? dynamicThinkingLogs
-            : getThinkingLogsForTemplate(selectedTemplate.id),
+            : getThinkingLogsForTemplate(resolvedTemplateId),
         thinkingStep: 4,
         modelName: currentModel,
         durationMs,
@@ -987,6 +1068,13 @@ export const AiAnalysisWorkspace: React.FC<AiAnalysisWorkspaceProps> = ({
       pretranslateRecordOppositeLang(newItem, lang);
     },
     [selectedTemplate, activeTab, lang, updateCurrentIsAnalyzing, updateCurrentResult, updateCurrentTrace],
+  );
+
+  const handleSimulationError = useCallback(
+    (mode: AiWorkspaceTab) => {
+      updateCurrentIsAnalyzing(false, mode);
+    },
+    [updateCurrentIsAnalyzing],
   );
 
   // 支持从「历史归档」页面一键回填记录到工作台
@@ -1056,6 +1144,7 @@ export const AiAnalysisWorkspace: React.FC<AiAnalysisWorkspaceProps> = ({
         error={realtimeError}
         connectVersion={connectVersion}
         activeTab={activeTab}
+        aiMode={aiMode}
         isVisible={isVisible && activeTab === "realtime"}
         activeRecordingTask={activeRecordingTask}
         nextTriggerTime={nextTriggerTime}
@@ -1098,6 +1187,7 @@ export const AiAnalysisWorkspace: React.FC<AiAnalysisWorkspaceProps> = ({
       nextTriggerTime={nextTriggerTime}
       countdown={countdown}
       onSimulationComplete={handleSimulationComplete}
+      onSimulationError={handleSimulationError}
       history={history.slice(0, MAX_HISTORY_LENGTH)}
       totalArchiveCount={history.length}
       onRestoreHistory={handleRestoreHistory}

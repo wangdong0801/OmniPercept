@@ -13,6 +13,7 @@ import {
   Image as ImageIcon,
   Film,
   Music,
+  Play,
   CheckCircle2,
   AlertTriangle,
   ShieldAlert,
@@ -70,6 +71,7 @@ import {
   translateFullRecord,
 } from "../../utils/historyTranslation";
 import { resolvePublicAssetUrl } from "../../lib/assetUrl";
+import { VideoThumbnail } from "../common/VideoThumbnail";
 
 interface HistoryArchivePageProps {
   isPadMode?: boolean;
@@ -242,9 +244,9 @@ export const HistoryArchivePage: React.FC<HistoryArchivePageProps> = ({
   const [isExporting, setIsExporting] = useState<boolean>(false);
   const [exportProgressText, setExportProgressText] = useState<string>("");
 
-  // 全屏图片灯箱
+  // 全屏素材灯箱（支持图片放大、视频与音频播放）
   const [lightboxState, setLightboxState] = useState<{
-    images: { src: string; caption?: string }[];
+    items: { type: "image" | "video" | "audio"; src: string; poster?: string; caption?: string }[];
     index: number;
     zoomed: boolean;
   } | null>(null);
@@ -499,13 +501,13 @@ export const HistoryArchivePage: React.FC<HistoryArchivePageProps> = ({
         else if (e.key === "ArrowLeft") {
           setLightboxState((prev) =>
             prev
-              ? { ...prev, index: (prev.index - 1 + prev.images.length) % prev.images.length, zoomed: false }
+              ? { ...prev, index: (prev.index - 1 + prev.items.length) % prev.items.length, zoomed: false }
               : null
           );
         } else if (e.key === "ArrowRight") {
           setLightboxState((prev) =>
             prev
-              ? { ...prev, index: (prev.index + 1) % prev.images.length, zoomed: false }
+              ? { ...prev, index: (prev.index + 1) % prev.items.length, zoomed: false }
               : null
           );
         }
@@ -636,20 +638,35 @@ export const HistoryArchivePage: React.FC<HistoryArchivePageProps> = ({
     }
   };
 
-  const openLightbox = (images: { src: string; caption?: string }[], index = 0) => {
-    if (!images.length) return;
-    setLightboxState({ images, index, zoomed: false });
+  const openLightbox = (
+    items: { type: "image" | "video" | "audio"; src: string; poster?: string; caption?: string }[],
+    index = 0
+  ) => {
+    if (!items.length) return;
+    setLightboxState({ items, index, zoomed: false });
   };
 
   // 当前详情记录的全部有序素材（图片 + 视频 + 音频）
   const activeMediaItems = useMemo(() => {
-    if (!activeRecord) return [] as Array<{ id: string; type: "image" | "video" | "audio"; src: string; label: string }>;
-    const list: Array<{ id: string; type: "image" | "video" | "audio"; src: string; label: string }> = [];
+    if (!activeRecord) {
+      return [] as Array<{ id: string; type: "image" | "video" | "audio"; src: string; poster?: string; label: string }>;
+    }
+    const list: Array<{ id: string; type: "image" | "video" | "audio"; src: string; poster?: string; label: string }> = [];
     (activeRecord.captures || []).forEach((c, i) =>
       list.push({ id: c.id, type: "image", src: resolvePublicAssetUrl(c.image), label: `现场画面 #${i + 1}` })
     );
     (activeRecord.videos || []).forEach((v, i) =>
-      list.push({ id: v.id, type: "video", src: v.url, label: `视频片段 #${i + 1}` })
+      list.push({
+        id: v.id,
+        type: "video",
+        src: v.url,
+        poster: v.poster
+          ? resolvePublicAssetUrl(v.poster)
+          : !activeRecord.captures?.length && activeRecord.thumbnail
+            ? resolvePublicAssetUrl(activeRecord.thumbnail)
+            : undefined,
+        label: `视频片段 #${i + 1}`,
+      })
     );
     (activeRecord.audios || []).forEach((a, i) =>
       list.push({ id: a.id, type: "audio", src: a.url, label: `音频采集 #${i + 1}` })
@@ -1025,11 +1042,15 @@ export const HistoryArchivePage: React.FC<HistoryArchivePageProps> = ({
               const revStatus: ReviewStatus = item.reviewStatus || "pending";
               const revStyle = REVIEW_STATUS_STYLES[revStatus];
               const isChecked = checkedIds.has(item.id);
-              const thumbSrc = resolvePublicAssetUrl(item.thumbnail || item.captures?.[0]?.image);
+              const firstVideo = item.videos?.[0];
+              const thumbSrc = resolvePublicAssetUrl(
+                item.thumbnail || item.captures?.[0]?.image || firstVideo?.poster
+              );
               const imgCount = item.captures?.length || 0;
               const vidCount = item.videos?.length || 0;
               const audCount = item.audios?.length || 0;
               const totalMedia = imgCount + vidCount + audCount;
+              const isVideoCover = imgCount === 0 && vidCount > 0;
 
               const displayItem = applyRecordTranslation(item, langTranslations[item.id]);
               const summaryText =
@@ -1057,13 +1078,42 @@ export const HistoryArchivePage: React.FC<HistoryArchivePageProps> = ({
                   {/* 卡片上部：紧凑现场封面 */}
                   <div className="relative h-28 w-full bg-slate-950 overflow-hidden shrink-0 border-b border-slate-800/80 flex items-center justify-center">
                     {thumbSrc ? (
-                      <img
-                        src={thumbSrc}
-                        alt={item.templateName}
-                        loading="lazy"
-                        decoding="async"
-                        className="h-full w-full object-cover group-hover:scale-105 transition-transform duration-500"
-                      />
+                      <>
+                        <img
+                          src={thumbSrc}
+                          alt={item.templateName}
+                          loading="lazy"
+                          decoding="async"
+                          className="h-full w-full object-cover group-hover:scale-105 transition-transform duration-500"
+                        />
+                        {isVideoCover && (
+                          <div className="pointer-events-none absolute inset-0 flex items-center justify-center bg-black/15">
+                            <div className="flex h-8 w-8 items-center justify-center rounded-full bg-slate-950/65 text-white border border-white/25 backdrop-blur-xs shadow-md">
+                              <Play className="h-3.5 w-3.5 fill-current ml-0.5" />
+                            </div>
+                          </div>
+                        )}
+                      </>
+                    ) : vidCount > 0 && firstVideo?.url ? (
+                      <>
+                        <VideoThumbnail
+                          src={firstVideo.url}
+                          poster={firstVideo.poster ? resolvePublicAssetUrl(firstVideo.poster) : undefined}
+                          alt={item.templateName}
+                          className="h-full w-full object-cover group-hover:scale-105 transition-transform duration-500"
+                          fallback={
+                            <div className="flex flex-col items-center gap-1 text-indigo-400">
+                              <Film className="h-7 w-7" />
+                              <span className="text-[10px] text-slate-400">{tr("视频记录", "Video")}</span>
+                            </div>
+                          }
+                        />
+                        <div className="pointer-events-none absolute inset-0 flex items-center justify-center bg-black/15">
+                          <div className="flex h-8 w-8 items-center justify-center rounded-full bg-slate-950/65 text-white border border-white/25 backdrop-blur-xs shadow-md">
+                            <Play className="h-3.5 w-3.5 fill-current ml-0.5" />
+                          </div>
+                        </div>
+                      </>
                     ) : vidCount > 0 ? (
                       <div className="flex flex-col items-center gap-1 text-indigo-400">
                         <Film className="h-7 w-7" />
@@ -1179,7 +1229,7 @@ export const HistoryArchivePage: React.FC<HistoryArchivePageProps> = ({
             onClick={() => setActiveDetailId(null)}
           >
           <div
-            className="w-[90vw] max-w-[880px] h-[86vh] max-h-[640px] rounded-2xl border border-slate-700/80 bg-[#0f172a] shadow-2xl flex flex-col overflow-hidden"
+            className="w-[92vw] max-w-[960px] h-[86vh] max-h-[640px] rounded-2xl border border-slate-700/80 bg-[#0f172a] shadow-2xl flex flex-col overflow-hidden"
             onClick={(e) => e.stopPropagation()}
           >
             {/* 极简清爽顶栏（无多余子 Tab） */}
@@ -1306,37 +1356,62 @@ export const HistoryArchivePage: React.FC<HistoryArchivePageProps> = ({
                   <div className="shrink-0 rounded-xl border border-slate-800 bg-slate-950/70 px-2.5 py-1.5 flex items-center gap-2.5">
                     <div className="shrink-0 flex flex-col justify-center">
                       <span className="text-[11px] font-bold text-slate-300 flex items-center gap-1 whitespace-nowrap">
-                        <ImageIcon className="h-3.5 w-3.5 text-blue-400" />
+                        {activeRecord.captures && activeRecord.captures.length > 0 ? (
+                          <ImageIcon className="h-3.5 w-3.5 text-blue-400" />
+                        ) : activeRecord.videos && activeRecord.videos.length > 0 ? (
+                          <Film className="h-3.5 w-3.5 text-indigo-400" />
+                        ) : activeRecord.audios && activeRecord.audios.length > 0 ? (
+                          <Music className="h-3.5 w-3.5 text-cyan-400" />
+                        ) : (
+                          <ImageIcon className="h-3.5 w-3.5 text-blue-400" />
+                        )}
                         {tr("素材", "Assets")} ({activeMediaItems.length})
                       </span>
                       <span className="text-[9.5px] text-slate-500 whitespace-nowrap">
-                        {activeRecord.captures && activeRecord.captures.length > 0 ? tr("点击放大原图", "Click to zoom") : tr("关联附件", "Attachments")}
+                        {Number((activeRecord.captures?.length || 0) > 0) +
+                          Number((activeRecord.videos?.length || 0) > 0) +
+                          Number((activeRecord.audios?.length || 0) > 0) >
+                        1
+                          ? tr("点击预览素材", "Click to preview")
+                          : activeRecord.captures && activeRecord.captures.length > 0
+                            ? tr("点击放大原图", "Click to zoom")
+                            : activeRecord.videos && activeRecord.videos.length > 0
+                              ? tr("点击播放视频", "Click to play")
+                              : activeRecord.audios && activeRecord.audios.length > 0
+                                ? tr("点击播放音频", "Click to listen")
+                                : tr("关联附件", "Attachments")}
                       </span>
                     </div>
 
-                    <div className="h-8 w-px bg-slate-800/90 shrink-0" />
+                    <div className="self-stretch my-1 w-px bg-slate-800/90 shrink-0" />
 
                     {activeMediaItems.length > 0 ? (
-                      <div className="flex-1 min-w-0 flex items-center gap-1.5 overflow-x-auto custom-scrollbar">
+                      <div className="flex-1 min-w-0 grid grid-cols-3 gap-1.5 max-h-[116px] overflow-y-auto overflow-x-hidden custom-scrollbar">
                         {activeMediaItems.map((m) => {
+                          const buildAllLightboxItems = () =>
+                            activeMediaItems.map((item) => ({
+                              id: item.id,
+                              type: item.type,
+                              src: item.src,
+                              poster: item.poster,
+                              caption: `${localizeTemplateName(lang, activeRecord.templateId, activeRecord.templateName)} · ${item.label}`,
+                            }));
+
                           if (m.type === "image") {
                             return (
                               <button
                                 key={m.id}
                                 type="button"
                                 onClick={() => {
-                                  const onlyImages = (activeRecord.captures || []).map((c, i) => ({
-                                    src: c.image,
-                                    caption: `${activeRecord.templateName} · 现场画面 ${i + 1}/${activeRecord.captures.length}`,
-                                  }));
-                                  const imgIdx = Math.max(
+                                  const allItems = buildAllLightboxItems();
+                                  const targetIdx = Math.max(
                                     0,
-                                    (activeRecord.captures || []).findIndex((c) => c.id === m.id)
+                                    allItems.findIndex((item) => item.id === m.id)
                                   );
-                                  openLightbox(onlyImages, imgIdx);
+                                  openLightbox(allItems, targetIdx);
                                 }}
-                                className="group relative h-12 w-20 shrink-0 rounded-lg overflow-hidden border border-slate-700/80 bg-black/50 cursor-zoom-in"
-                                title="点击放大查看原图"
+                                className="group relative h-12 w-full rounded-lg overflow-hidden border border-slate-700/80 bg-black/50 cursor-zoom-in"
+                                title={tr("点击放大查看原图", "Click to zoom image")}
                               >
                                 <img
                                   src={m.src}
@@ -1354,22 +1429,68 @@ export const HistoryArchivePage: React.FC<HistoryArchivePageProps> = ({
                           }
                           if (m.type === "video") {
                             return (
-                              <div
+                              <button
                                 key={m.id}
-                                className="h-12 w-24 shrink-0 rounded-lg overflow-hidden border border-slate-700/80 bg-black flex items-center justify-center"
+                                type="button"
+                                onClick={() => {
+                                  const allItems = buildAllLightboxItems();
+                                  const targetIdx = Math.max(
+                                    0,
+                                    allItems.findIndex((item) => item.id === m.id)
+                                  );
+                                  openLightbox(allItems, targetIdx);
+                                }}
+                                className="group relative h-12 w-full rounded-lg overflow-hidden border border-slate-700/80 bg-slate-950 cursor-pointer"
+                                title={tr("点击播放视频", "Click to play video")}
                               >
-                                <video src={m.src} controls className="h-full w-full object-contain" />
-                              </div>
+                                <VideoThumbnail
+                                  src={m.src}
+                                  poster={m.poster}
+                                  alt={m.label}
+                                  className="h-full w-full object-cover group-hover:scale-105 transition-transform duration-300"
+                                  fallback={
+                                    <div className="flex h-full w-full items-center justify-center bg-slate-950 text-indigo-400">
+                                      <Film className="h-4 w-4" />
+                                    </div>
+                                  }
+                                />
+                                <div className="pointer-events-none absolute inset-0 bg-black/25 group-hover:bg-black/40 transition-colors flex items-center justify-center">
+                                  <div className="flex h-6 w-6 items-center justify-center rounded-full bg-blue-600/85 text-white shadow ring-1 ring-white/25 group-hover:scale-110 transition-transform">
+                                    <Play className="h-3 w-3 fill-current ml-0.5" />
+                                  </div>
+                                </div>
+                                <span className="pointer-events-none absolute bottom-0.5 left-1 rounded bg-slate-950/80 px-1 text-[8.5px] font-mono text-slate-200 flex items-center gap-0.5">
+                                  <Film className="h-2 w-2 text-indigo-300" />
+                                  {m.label.replace("视频片段 ", "")}
+                                </span>
+                              </button>
                             );
                           }
                           return (
-                            <div
+                            <button
                               key={m.id}
-                              className="h-12 min-w-[160px] shrink-0 rounded-lg border border-slate-800 bg-slate-900/70 px-2 flex items-center gap-1.5"
+                              type="button"
+                              onClick={() => {
+                                const allItems = buildAllLightboxItems();
+                                const targetIdx = Math.max(
+                                  0,
+                                  allItems.findIndex((item) => item.id === m.id)
+                                );
+                                openLightbox(allItems, targetIdx);
+                              }}
+                              className="group relative h-12 w-full rounded-lg overflow-hidden border border-cyan-500/35 bg-gradient-to-br from-slate-950 via-slate-900 to-cyan-950/60 hover:border-cyan-400/70 transition-colors cursor-pointer"
+                              title={tr("点击播放音频", "Click to play audio")}
                             >
-                              <Music className="h-3.5 w-3.5 text-pink-400 shrink-0" />
-                              <audio src={m.src} controls className="w-full h-7" />
-                            </div>
+                              <div className="pointer-events-none absolute inset-0 flex items-center justify-center">
+                                <div className="flex h-6 w-6 items-center justify-center rounded-full bg-cyan-600/85 text-white shadow ring-1 ring-cyan-200/30 group-hover:scale-110 transition-transform">
+                                  <Mic className="h-3 w-3" />
+                                </div>
+                              </div>
+                              <span className="pointer-events-none absolute bottom-0.5 left-1 rounded bg-slate-950/80 px-1 text-[8.5px] font-mono text-cyan-200 flex items-center gap-0.5">
+                                <Music className="h-2 w-2 text-cyan-300" />
+                                {m.label.replace("音频采集 ", "")}
+                              </span>
+                            </button>
                           );
                         })}
                       </div>
@@ -1581,24 +1702,59 @@ export const HistoryArchivePage: React.FC<HistoryArchivePageProps> = ({
                                     )}
                                   </div>
 
-                                  {node.evidenceUrl && (
-                                    <button
-                                      type="button"
-                                      onClick={() =>
-                                        openLightbox(
-                                          [{ src: node.evidenceUrl!, caption: `${node.nodeName} · 节点证据图` }],
-                                          0
-                                        )
-                                      }
-                                      className="relative h-14 w-24 rounded-md overflow-hidden border border-slate-700 bg-slate-900 cursor-pointer group"
-                                    >
-                                      <img
-                                        src={node.evidenceUrl}
-                                        alt="节点证据"
-                                        className="h-full w-full object-cover group-hover:scale-105 transition-transform"
-                                      />
-                                    </button>
-                                  )}
+                                  {node.evidenceUrl && (() => {
+                                    const matchedVid = (activeRecord.videos || []).find(
+                                      (v) => v.url === node.evidenceUrl
+                                    );
+                                    const isVideoEvidence =
+                                      Boolean(matchedVid) ||
+                                      node.evidenceUrl.startsWith("data:video/") ||
+                                      /\.(mp4|webm|mov|m4v)(\?|$)/i.test(node.evidenceUrl);
+                                    const videoPoster =
+                                      matchedVid?.poster ||
+                                      (!activeRecord.captures?.length ? activeRecord.thumbnail : undefined);
+                                    return (
+                                      <button
+                                        type="button"
+                                        onClick={() =>
+                                          openLightbox(
+                                            [
+                                              {
+                                                type: isVideoEvidence ? "video" : "image",
+                                                src: node.evidenceUrl!,
+                                                poster: videoPoster ? resolvePublicAssetUrl(videoPoster) : undefined,
+                                                caption: `${node.nodeName} · ${isVideoEvidence ? tr("节点证据视频", "Node Evidence Video") : tr("节点证据图", "Node Evidence")}`,
+                                              },
+                                            ],
+                                            0
+                                          )
+                                        }
+                                        className="relative h-14 w-24 rounded-md overflow-hidden border border-slate-700 bg-slate-900 cursor-pointer group"
+                                      >
+                                        {isVideoEvidence ? (
+                                          <>
+                                            <VideoThumbnail
+                                              src={node.evidenceUrl}
+                                              poster={videoPoster ? resolvePublicAssetUrl(videoPoster) : undefined}
+                                              alt="节点证据视频"
+                                              className="h-full w-full object-cover group-hover:scale-105 transition-transform"
+                                            />
+                                            <div className="pointer-events-none absolute inset-0 bg-black/25 flex items-center justify-center">
+                                              <div className="flex h-6 w-6 items-center justify-center rounded-full bg-blue-600/85 text-white shadow">
+                                                <Play className="h-3 w-3 fill-current ml-0.5" />
+                                              </div>
+                                            </div>
+                                          </>
+                                        ) : (
+                                          <img
+                                            src={node.evidenceUrl}
+                                            alt="节点证据"
+                                            className="h-full w-full object-cover group-hover:scale-105 transition-transform"
+                                          />
+                                        )}
+                                      </button>
+                                    );
+                                  })()}
                                 </div>
                               )}
                             </div>
@@ -1688,109 +1844,160 @@ export const HistoryArchivePage: React.FC<HistoryArchivePageProps> = ({
           document.body
         )}
 
-      {/* 全屏图片灯箱 Modal（挂载至 document.body 最高层级） */}
+      {/* 全屏素材预览灯箱 Modal（支持图片缩放与视频播放，挂载至 document.body 最高层级） */}
       {lightboxState &&
         typeof document !== "undefined" &&
-        createPortal(
-          <div
-            className="fixed inset-0 z-[9300] bg-black/90 backdrop-blur-md flex flex-col items-center justify-center p-4 animate-fade-in"
-            onClick={() => setLightboxState(null)}
-          >
-          <div
-            className="w-full max-w-5xl flex items-center justify-between mb-3 text-slate-200"
-            onClick={(e) => e.stopPropagation()}
-          >
-            <span className="text-xs font-semibold truncate">
-              {lightboxState.images[lightboxState.index]?.caption || tr("现场原图预览", "Image Preview")}
-            </span>
-            <div className="flex items-center gap-2">
-              <button
-                type="button"
-                onClick={() =>
-                  setLightboxState((prev) => (prev ? { ...prev, zoomed: !prev.zoomed } : null))
-                }
-                className="h-8 px-2.5 rounded-lg border border-slate-700 bg-slate-900/90 hover:bg-slate-800 text-xs font-semibold flex items-center gap-1 cursor-pointer"
+        (() => {
+          const currentMedia = lightboxState.items[lightboxState.index];
+          if (!currentMedia) return null;
+          const isVideo = currentMedia.type === "video";
+          const isAudio = currentMedia.type === "audio";
+          return createPortal(
+            <div
+              className="fixed inset-0 z-[9300] bg-black/90 backdrop-blur-md flex flex-col items-center justify-center p-4 animate-fade-in"
+              onClick={() => setLightboxState(null)}
+            >
+              <div
+                className="w-full max-w-5xl flex items-center justify-between mb-3 text-slate-200"
+                onClick={(e) => e.stopPropagation()}
               >
-                {lightboxState.zoomed ? (
-                  <>
-                    <ZoomOut className="h-3.5 w-3.5" /> {tr("还原", "Reset")}
-                  </>
-                ) : (
-                  <>
-                    <ZoomIn className="h-3.5 w-3.5" /> {tr("放大", "Zoom")}
-                  </>
+                <span className="text-xs font-semibold truncate">
+                  {currentMedia.caption ||
+                    (isVideo
+                      ? tr("视频回放预览", "Video Playback")
+                      : isAudio
+                        ? tr("音频采集回放", "Audio Playback")
+                        : tr("现场原图预览", "Image Preview"))}
+                </span>
+                <div className="flex items-center gap-2">
+                  {!isVideo && !isAudio && (
+                    <button
+                      type="button"
+                      onClick={() =>
+                        setLightboxState((prev) => (prev ? { ...prev, zoomed: !prev.zoomed } : null))
+                      }
+                      className="h-8 px-2.5 rounded-lg border border-slate-700 bg-slate-900/90 hover:bg-slate-800 text-xs font-semibold flex items-center gap-1 cursor-pointer"
+                    >
+                      {lightboxState.zoomed ? (
+                        <>
+                          <ZoomOut className="h-3.5 w-3.5" /> {tr("还原", "Reset")}
+                        </>
+                      ) : (
+                        <>
+                          <ZoomIn className="h-3.5 w-3.5" /> {tr("放大", "Zoom")}
+                        </>
+                      )}
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    onClick={() => setLightboxState(null)}
+                    className="h-8 w-8 rounded-lg border border-slate-700 bg-slate-900/90 hover:bg-slate-800 flex items-center justify-center cursor-pointer"
+                  >
+                    <X className="h-4 w-4" />
+                  </button>
+                </div>
+              </div>
+
+              <div
+                className="relative flex-1 w-full max-w-5xl flex items-center justify-center overflow-auto"
+                onClick={(e) => e.stopPropagation()}
+              >
+                {lightboxState.items.length > 1 && (
+                  <button
+                    type="button"
+                    onClick={() =>
+                      setLightboxState((prev) =>
+                        prev
+                          ? {
+                              ...prev,
+                              index: (prev.index - 1 + prev.items.length) % prev.items.length,
+                              zoomed: false,
+                            }
+                          : null
+                      )
+                    }
+                    className="fixed left-4 top-1/2 -translate-y-1/2 h-10 w-10 rounded-full bg-slate-900/80 border border-slate-700 text-white flex items-center justify-center hover:bg-slate-800 cursor-pointer z-10"
+                  >
+                    <ChevronLeft className="h-5 w-5" />
+                  </button>
                 )}
-              </button>
-              <button
-                type="button"
-                onClick={() => setLightboxState(null)}
-                className="h-8 w-8 rounded-lg border border-slate-700 bg-slate-900/90 hover:bg-slate-800 flex items-center justify-center cursor-pointer"
-              >
-                <X className="h-4 w-4" />
-              </button>
-            </div>
-          </div>
 
-          <div
-            className="relative flex-1 w-full max-w-5xl flex items-center justify-center overflow-auto"
-            onClick={(e) => e.stopPropagation()}
-          >
-            {lightboxState.images.length > 1 && (
-              <button
-                type="button"
-                onClick={() =>
-                  setLightboxState((prev) =>
-                    prev
-                      ? {
-                          ...prev,
-                          index: (prev.index - 1 + prev.images.length) % prev.images.length,
-                          zoomed: false,
-                        }
-                      : null
-                  )
-                }
-                className="fixed left-4 top-1/2 -translate-y-1/2 h-10 w-10 rounded-full bg-slate-900/80 border border-slate-700 text-white flex items-center justify-center hover:bg-slate-800 cursor-pointer z-10"
-              >
-                <ChevronLeft className="h-5 w-5" />
-              </button>
-            )}
+                {isVideo ? (
+                  <video
+                    key={currentMedia.src}
+                    src={currentMedia.src}
+                    poster={currentMedia.poster}
+                    controls
+                    autoPlay
+                    playsInline
+                    className="max-h-[82vh] max-w-full rounded-xl border border-slate-800 bg-black shadow-2xl"
+                  />
+                ) : isAudio ? (
+                  <div className="w-full max-w-md rounded-2xl border border-slate-800 bg-slate-950 p-7 shadow-2xl">
+                    <div className="mb-5 flex flex-col items-center gap-3 text-center">
+                      <div className="relative flex h-16 w-16 items-center justify-center rounded-full bg-cyan-500/10 border border-cyan-500/25">
+                        <Mic className="h-8 w-8 text-cyan-400" />
+                      </div>
+                      <div>
+                        <h3 className="text-base font-bold text-slate-100">
+                          {tr("音频素材回放", "Audio Asset Playback")}
+                        </h3>
+                        <p className="text-xs text-slate-400 mt-1">
+                          {currentMedia.caption || tr("历史归档音频素材", "Archived site audio clip")}
+                        </p>
+                      </div>
+                    </div>
+                    <div className="rounded-xl bg-slate-900/80 p-3.5 border border-slate-800">
+                      <audio
+                        key={currentMedia.src}
+                        src={currentMedia.src}
+                        controls
+                        autoPlay
+                        style={{ colorScheme: "dark" }}
+                        className="w-full"
+                      />
+                    </div>
+                  </div>
+                ) : (
+                  <img
+                    src={currentMedia.src}
+                    alt="现场原图"
+                    onClick={() =>
+                      setLightboxState((prev) => (prev ? { ...prev, zoomed: !prev.zoomed } : null))
+                    }
+                    className={`rounded-xl border border-slate-800 shadow-2xl transition-all duration-200 cursor-zoom-in ${
+                      lightboxState.zoomed
+                        ? "max-w-none w-[160%] cursor-zoom-out"
+                        : "max-h-[82vh] max-w-full object-contain"
+                    }`}
+                  />
+                )}
 
-            <img
-              src={lightboxState.images[lightboxState.index]?.src}
-              alt="现场原图"
-              onClick={() =>
-                setLightboxState((prev) => (prev ? { ...prev, zoomed: !prev.zoomed } : null))
-              }
-              className={`rounded-xl border border-slate-800 shadow-2xl transition-all duration-200 cursor-zoom-in ${
-                lightboxState.zoomed
-                  ? "max-w-none w-[160%] cursor-zoom-out"
-                  : "max-h-[82vh] max-w-full object-contain"
-              }`}
-            />
-
-            {lightboxState.images.length > 1 && (
-              <button
-                type="button"
-                onClick={() =>
-                  setLightboxState((prev) =>
-                    prev
-                      ? {
-                          ...prev,
-                          index: (prev.index + 1) % prev.images.length,
-                          zoomed: false,
-                        }
-                      : null
-                  )
-                }
-                className="fixed right-4 top-1/2 -translate-y-1/2 h-10 w-10 rounded-full bg-slate-900/80 border border-slate-700 text-white flex items-center justify-center hover:bg-slate-800 cursor-pointer z-10"
-              >
-                <ChevronRight className="h-5 w-5" />
-              </button>
-            )}
-          </div>
-        </div>,
-          document.body
-        )}
+                {lightboxState.items.length > 1 && (
+                  <button
+                    type="button"
+                    onClick={() =>
+                      setLightboxState((prev) =>
+                        prev
+                          ? {
+                              ...prev,
+                              index: (prev.index + 1) % prev.items.length,
+                              zoomed: false,
+                            }
+                          : null
+                      )
+                    }
+                    className="fixed right-4 top-1/2 -translate-y-1/2 h-10 w-10 rounded-full bg-slate-900/80 border border-slate-700 text-white flex items-center justify-center hover:bg-slate-800 cursor-pointer z-10"
+                  >
+                    <ChevronRight className="h-5 w-5" />
+                  </button>
+                )}
+              </div>
+            </div>,
+            document.body
+          );
+        })()}
 
       {/* 删除二次确认弹窗（挂载至 document.body） */}
       {deleteDialog &&

@@ -43,6 +43,11 @@ import {
 } from "../../types";
 import { getStoredConfig } from "../../lib/configStore";
 import {
+  evaluateModelModalityCompatibility,
+  getSelectedModelName,
+  ModalityCompatibilityIssue,
+} from "../../utils/modelModality";
+import {
   useI18n,
   localizeTemplateName,
   localizeRiskLevel,
@@ -61,6 +66,13 @@ import { useAdaptiveLayout } from "../../lib/useAdaptiveLayout";
 import { resolvePublicAssetUrl } from "../../lib/assetUrl";
 import { buildInitialDynamicSixSNodes, buildRoutedSixSNodes, extractSixSData, localizeSixSClauseText, localizeSixSClauseRef, SIX_S_GRADE_LEVELS } from "../../lib/sixSStandards";
 import { analyzeWithGemini } from "../../utils/geminiService";
+import { VideoThumbnail } from "../common/VideoThumbnail";
+import {
+  createSmartGridImageFromFrames,
+  extractSmartFramesFromVideo,
+  formatVideoTimestamp,
+  ExtractedVideoFrame,
+} from "../../utils/videoFrameExtractor";
 import {
   EN_TRANSLATION_CACHE_UPDATED_EVENT,
   RecordTranslation,
@@ -87,10 +99,10 @@ interface AgentAnalysisPanelProps {
   result: AgentAnalysisResult | null;
   activeRecordingTask: RecordingTask | null;
   onStartRecordingTask: () => void;
-  onStopRecordingTask: () => void;
+  onStopRecordingTask: (options?: { clearAssets?: boolean; clearAnalysis?: boolean }) => void;
   onStartAnalysis?: () => void;
   captures: { id: string; image: string; rect: DOMRect | null }[];
-  videos: { id: string; url: string; rect: DOMRect | null }[];
+  videos: { id: string; url: string; poster?: string; rect: DOMRect | null }[];
   audios: { id: string; url: string; rect: DOMRect | null }[];
   onRemoveCapture?: (id: string) => void;
   onRemoveVideo?: (id: string) => void;
@@ -98,6 +110,7 @@ interface AgentAnalysisPanelProps {
   nextTriggerTime?: number | null;
   countdown?: number | null;
   onSimulationComplete?: (result: AgentAnalysisResult, trace: AgentAnalysisTrace, dynamicThinkingLogs?: string[]) => void;
+  onSimulationError?: (mode: AiWorkspaceTab) => void;
   history?: AnalysisHistoryItem[];
   totalArchiveCount?: number;
   onRestoreHistory?: (item: AnalysisHistoryItem) => void;
@@ -112,224 +125,22 @@ export interface AgentAnalysisPanelHandle {
   stopSimulation: () => void;
 }
 
-// 纯前端从视频 Blob 或 URL 中等间距抽取关键帧图片 (JPEG Base64)
-// 彻底解决大模型 API 无法直接读取本地 Blob 视频或解码大型 WebM 容器格式的问题
-// 纯前端从视频 Blob 或 URL 中等间距抽取关键帧图片 (JPEG Base64)
-// 彻底解决大模型 API 无法直接读取本地 Blob 视频或解码大型 WebM 容器格式的问题
-export async function extractFramesFromVideo(videoUrl: string, frameCount = 4): Promise<string[]> {
-  return new Promise((resolve) => {
-    try {
-      let activeSrc = videoUrl;
-      let objectUrlToRevoke: string | null = null;
-
-      // 优化 1：若为 data: 协议的大 Base64 视频，转换为原生 Blob 并生成 Blob URL，极大提升浏览器解码性能并避免加载失败
-      if (videoUrl.startsWith("data:")) {
-        try {
-          const parts = videoUrl.split(";base64,");
-          if (parts.length === 2) {
-            const contentType = parts[0].split(":")[1] || "video/mp4";
-            const binaryStr = window.atob(parts[1]);
-            const len = binaryStr.length;
-            const bytes = new Uint8Array(len);
-            for (let i = 0; i < len; i++) {
-              bytes[i] = binaryStr.charCodeAt(i);
-            }
-            const blob = new Blob([bytes], { type: contentType });
-            activeSrc = URL.createObjectURL(blob);
-            objectUrlToRevoke = activeSrc;
-          }
-        } catch (e) {
-          console.warn("[extractFramesFromVideo] Base64 转 Blob 失败，回退使用原始 URL:", e);
-        }
-      }
-
-      const video = document.createElement("video");
-      video.crossOrigin = "anonymous";
-      video.muted = true;
-      video.playsInline = true;
-      video.preload = "auto";
-
-      const cleanup = () => {
-        video.pause();
-        video.removeAttribute("src");
-        video.load();
-        if (objectUrlToRevoke) {
-          URL.revokeObjectURL(objectUrlToRevoke);
-        }
-      };
-
-      const globalTimeout = setTimeout(() => {
-        console.warn("[extractFramesFromVideo] 视频处理整体超时，返回已收集的帧或兜底");
-        cleanup();
-        resolve(collectedFrames);
-      }, 8000);
-
-      const collectedFrames: string[] = [];
-
-      video.onloadedmetadata = async () => {
-        try {
-          const duration = video.duration && !isNaN(video.duration) && video.duration > 0 ? video.duration : 1;
-          const canvas = document.createElement("canvas");
-          const ctx = canvas.getContext("2d");
-
-          const maxWidth = 800;
-          const scale = Math.min(1, maxWidth / (video.videoWidth || 800));
-          canvas.width = Math.round((video.videoWidth || 800) * scale);
-          canvas.height = Math.round((video.videoHeight || 450) * scale);
-
-          const interval = duration / (frameCount + 1);
-
-          for (let i = 1; i <= frameCount; i++) {
-            const targetTime = Math.min(interval * i, Math.max(0, duration - 0.05));
-            await new Promise<void>((frameDone) => {
-              let settled = false;
-
-              const grabFrame = () => {
-                if (settled) return;
-                settled = true;
-                if (ctx) {
-                  try {
-                    ctx.drawImage(video, 0, 0, canvas.width, canvas.height);
-                    collectedFrames.push(canvas.toDataURL("image/jpeg", 0.85));
-                  } catch (err) {
-                    console.warn("[extractFramesFromVideo] 抓取当前帧失败:", err);
-                  }
-                }
-                frameDone();
-              };
-
-              // 单帧最多等待 1200ms，超时直接截取当前帧继续
-              const frameTimer = setTimeout(() => {
-                video.removeEventListener("seeked", onSeeked);
-                grabFrame();
-              }, 1200);
-
-              const onSeeked = () => {
-                clearTimeout(frameTimer);
-                video.removeEventListener("seeked", onSeeked);
-                grabFrame();
-              };
-
-              video.addEventListener("seeked", onSeeked);
-              try {
-                video.currentTime = targetTime;
-              } catch (e) {
-                clearTimeout(frameTimer);
-                grabFrame();
-              }
-            });
-          }
-
-          clearTimeout(globalTimeout);
-          cleanup();
-          resolve(collectedFrames);
-        } catch (e) {
-          console.error("[extractFramesFromVideo] 抽帧过程异常:", e);
-          clearTimeout(globalTimeout);
-          cleanup();
-          resolve(collectedFrames);
-        }
-      };
-
-      video.onerror = (e) => {
-        console.warn("[extractFramesFromVideo] 视频加载异常:", e);
-        clearTimeout(globalTimeout);
-        cleanup();
-        resolve(collectedFrames);
-      };
-
-      // 绑定 src 触发元数据加载
-      video.src = activeSrc;
-      video.load();
-    } catch (e) {
-      console.error("[extractFramesFromVideo] 初始化失败:", e);
-      resolve([]);
-    }
+// 纯前端智能抽取视频关键帧（按时长动态抽帧 + 帧间变化检测 + WebM 时长修复）
+export async function extractFramesFromVideo(videoUrl: string, frameCount?: number): Promise<string[]> {
+  const res = await extractSmartFramesFromVideo(videoUrl, {
+    targetFrames: frameCount,
   });
+  return res.frames.map((f) => f.dataUrl);
 }
 
 /**
- * 将多张时序帧合成为一张 2x2 或网格胶卷拼接大图（带时序角标）
+ * 将多张时序帧合成为网格胶卷拼接大图（等比缩放防变形 + 精确时间戳与变化角标）
  * 专为阿里云 Omni 等只允许输入单个媒体对象、且无法解析 webm base64 视频的模型设计
  */
-export async function createGridImageFromFrames(frames: string[]): Promise<string> {
-  if (!frames || frames.length === 0) return "";
-  if (frames.length === 1) return frames[0];
-
-  return new Promise((resolve) => {
-    try {
-      const images: HTMLImageElement[] = [];
-      let loadedCount = 0;
-
-      frames.forEach((src, idx) => {
-        const img = new Image();
-        img.crossOrigin = "anonymous";
-        img.onload = () => {
-          loadedCount++;
-          if (loadedCount === frames.length) {
-            drawGrid();
-          }
-        };
-        img.onerror = () => {
-          loadedCount++;
-          if (loadedCount === frames.length) {
-            drawGrid();
-          }
-        };
-        img.src = src;
-        images[idx] = img;
-      });
-
-      const drawGrid = () => {
-        const count = images.length;
-        const cols = count <= 2 ? count : 2;
-        const rows = Math.ceil(count / cols);
-
-        const subWidth = 640;
-        const subHeight = 360;
-
-        const canvas = document.createElement("canvas");
-        canvas.width = subWidth * cols;
-        canvas.height = subHeight * rows;
-        const ctx = canvas.getContext("2d");
-        if (!ctx) {
-          resolve(frames[0]);
-          return;
-        }
-
-        // 深色背景底衬
-        ctx.fillStyle = "#0f172a";
-        ctx.fillRect(0, 0, canvas.width, canvas.height);
-
-        images.forEach((img, i) => {
-          const c = i % cols;
-          const r = Math.floor(i / cols);
-          const x = c * subWidth;
-          const y = r * subHeight;
-
-          if (img.width && img.height) {
-            ctx.drawImage(img, x, y, subWidth, subHeight);
-          }
-
-          // 绘制时序半透明角标
-          ctx.fillStyle = "rgba(0, 0, 0, 0.7)";
-          ctx.fillRect(x + 12, y + 12, 115, 30);
-          ctx.strokeStyle = "rgba(56, 189, 248, 0.9)";
-          ctx.lineWidth = 1.5;
-          ctx.strokeRect(x + 12, y + 12, 115, 30);
-
-          ctx.fillStyle = "#38bdf8";
-          ctx.font = "bold 15px sans-serif";
-          ctx.fillText(`时序 T${i + 1}/${count}`, x + 24, y + 33);
-        });
-
-        resolve(canvas.toDataURL("image/jpeg", 0.88));
-      };
-    } catch (e) {
-      console.warn("[createGridImageFromFrames] 拼接时序图失败:", e);
-      resolve(frames[0]);
-    }
-  });
+export async function createGridImageFromFrames(
+  frames: Array<string | ExtractedVideoFrame>
+): Promise<string> {
+  return createSmartGridImageFromFrames(frames);
 }
 
 // 打字机组件
@@ -1155,6 +966,7 @@ export const AgentAnalysisPanel = React.forwardRef<AgentAnalysisPanelHandle, Age
     nextTriggerTime,
     countdown,
     onSimulationComplete,
+    onSimulationError,
     history = [],
     totalArchiveCount,
     onRestoreHistory,
@@ -1242,6 +1054,14 @@ export const AgentAnalysisPanel = React.forwardRef<AgentAnalysisPanelHandle, Age
   useEffect(() => {
     onSimulationCompleteRef.current = onSimulationComplete;
   }, [onSimulationComplete]);
+  const onSimulationErrorRef = useRef(onSimulationError);
+  useEffect(() => {
+    onSimulationErrorRef.current = onSimulationError;
+  }, [onSimulationError]);
+  const activeTabRef = useRef<AiWorkspaceTab>(activeTab);
+  useEffect(() => {
+    activeTabRef.current = activeTab;
+  }, [activeTab]);
   const historyRef = useRef<HTMLDivElement>(null);
   const sessionIdRef = useRef<string>(`session_${Math.random().toString(36).substring(2, 11)}`);
 
@@ -1283,7 +1103,7 @@ export const AgentAnalysisPanel = React.forwardRef<AgentAnalysisPanelHandle, Age
   const [completedAnimationIds, setCompletedAnimationIds] = useState<Set<string>>(new Set());
 
   const [showFullscreen, setShowFullscreen] = useState<{ image: string } | null>(null);
-  const [showVideoModal, setShowVideoModal] = useState<{ url: string } | null>(null);
+  const [showVideoModal, setShowVideoModal] = useState<{ url: string; poster?: string } | null>(null);
   const [showAudioModal, setShowAudioModal] = useState<{ url: string } | null>(null);
 
   const containerRef = useRef<HTMLDivElement>(null);
@@ -1449,8 +1269,11 @@ export const AgentAnalysisPanel = React.forwardRef<AgentAnalysisPanelHandle, Age
     }
   }, [audios, isCapturing, isRestoring]);
 
-  const rawTrace = externalTrace || internalTrace;
-  const rawResult = externalResult || internalResult;
+  const scopedExternalTrace =
+    externalTrace && (!externalTrace.mode || externalTrace.mode === activeTab) ? externalTrace : null;
+  const scopedExternalResult = scopedExternalTrace ? externalResult : (externalTrace ? null : externalResult);
+  const rawTrace = scopedExternalTrace || internalTrace;
+  const rawResult = scopedExternalResult || internalResult;
 
   const [langTranslations, setLangTranslations] = useState<Record<string, RecordTranslation>>(() =>
     getMergedTranslationsSync(lang)
@@ -1610,14 +1433,14 @@ export const AgentAnalysisPanel = React.forwardRef<AgentAnalysisPanelHandle, Age
 
   // 当外部传入 result 且不在分析中时（通常是还原历史记录），自动展示最终结果
   useEffect(() => {
-    if (externalResult && !isAnalyzing) {
-      updateInternalState({ showFinalResult: true });
+    if (scopedExternalResult && !isAnalyzing) {
+      updateInternalState({ showFinalResult: true }, activeTab);
     }
-  }, [externalResult, isAnalyzing]);
+  }, [scopedExternalResult, isAnalyzing, activeTab, updateInternalState]);
 
   // 当外部的 trace 改变（例如用户还原历史记录），我们自动从历史记录中恢复深度思考的显示状态
   useEffect(() => {
-    if (trace && !isAnalyzing) {
+    if (trace && (!trace.mode || trace.mode === activeTab) && !isAnalyzing) {
       const matched = history.find(item => item.id === trace.id);
       if (matched) {
         const restoredStep = matched.thinkingStep !== undefined ? matched.thinkingStep : 4;
@@ -1625,11 +1448,11 @@ export const AgentAnalysisPanel = React.forwardRef<AgentAnalysisPanelHandle, Age
           thinkingStep: restoredStep,
           isThinking: false,
           showFinalResult: true,
-        });
+        }, activeTab);
         setIsThoughtExpanded(false); // 深度思考已输出完毕，默认保持折叠状态
       }
     }
-  }, [trace?.id, isAnalyzing, history]);
+  }, [trace?.id, trace?.mode, activeTab, isAnalyzing, history, updateInternalState]);
 
   // 当开始进行分析或思考时，重置用户手动向上滚动的标志
   useEffect(() => {
@@ -1759,13 +1582,7 @@ export const AgentAnalysisPanel = React.forwardRef<AgentAnalysisPanelHandle, Age
     };
   }, []);
 
-  const modalityWarning = useMemo<{
-    severity: "warning" | "error";
-    message: string;
-    recommendedModel?: string;
-  } | null>(() => {
-    if (aiMode !== "qwen") return null;
-
+  const modalityWarning = useMemo<ModalityCompatibilityIssue | null>(() => {
     const hasImage =
       activeTab === "offline"
         ? offlineAssets.some((a) => a.mimeType.startsWith("image/"))
@@ -1784,60 +1601,18 @@ export const AgentAnalysisPanel = React.forwardRef<AgentAnalysisPanelHandle, Age
         (a) => !a.mimeType.startsWith("image/") && !a.mimeType.startsWith("video/") && !a.mimeType.startsWith("audio/")
       );
 
-    if (!hasImage && !hasVideo && !hasAudio) return null;
-
-    const modelLower = selectedModelName.toLowerCase();
-    const isOmni = modelLower.includes("omni");
-    const isPureText = modelLower === "qwen3.5:9b";
-    const modalityCount = Number(hasImage) + Number(hasVideo) + Number(hasAudio);
-
-    if (isPureText) {
-      return {
-        severity: hasDocument ? "warning" : "error",
-        message: tr(
-          `当前模型 ${selectedModelName} 为纯文本模型，不支持图片/视频/音频分析${hasDocument ? "，仅支持文档核验" : ""}。`,
-          `Current model ${selectedModelName} is text-only and does not support image/video/audio${hasDocument ? " (documents only)" : ""}.`
-        ),
-        recommendedModel: hasAudio ? "qwen3.8-omni-flash" : "qwen4-max",
-      };
-    }
-
-    if (!isOmni && hasAudio) {
-      if (!hasImage && !hasVideo && !hasDocument) {
-        return {
-          severity: "error",
-          message: tr(
-            `当前模型 ${selectedModelName} 不支持音频分析，无法直接启动研判。`,
-            `Current model ${selectedModelName} does not support audio analysis.`
-          ),
-          recommendedModel: "qwen3.8-omni-flash",
-        };
-      }
-      return {
-        severity: "warning",
-        message: tr(
-          `当前模型 ${selectedModelName} 不支持音频分析，音频素材将被自动忽略（仅分析图片/视频）。`,
-          `Current model ${selectedModelName} does not support audio; audio assets will be skipped (images/videos only).`
-        ),
-        recommendedModel: "qwen3.8-omni-flash",
-      };
-    }
-
-    if (modelLower === "qwen-omni-turbo" && modalityCount > 1) {
-      return {
-        severity: "warning",
-        message: tr(
-          `当前模型 ${selectedModelName} 单次仅支持单一模态，混传时仅分析优先素材（视频 > 图片 > 音频）。`,
-          `Current model ${selectedModelName} only supports one modality per request (priority: Video > Image > Audio).`
-        ),
-        recommendedModel: "qwen3.8-omni-flash",
-      };
-    }
-
-    return null;
+    return evaluateModelModalityCompatibility({
+      aiMode,
+      modelName: selectedModelName,
+      hasImage,
+      hasVideo,
+      hasAudio,
+      hasDocument,
+      tr,
+    });
   }, [aiMode, activeTab, offlineAssets, captures.length, videos.length, audios.length, selectedModelName, tr]);
 
-  const isStartBlocked = modalityWarning?.severity === "error";
+  const isStartBlocked = !!modalityWarning;
 
   const currentModeLabel = activeTab === "realtime" ? "实时分析" : "离线分析";
   const canRun = useMemo(() => {
@@ -2263,6 +2038,7 @@ export const AgentAnalysisPanel = React.forwardRef<AgentAnalysisPanelHandle, Age
         hasError: true,
         errorMessage: error.message || "未知错误"
       }, targetMode);
+      onSimulationErrorRef.current?.(targetMode);
     }
   };
 
@@ -2357,6 +2133,7 @@ export const AgentAnalysisPanel = React.forwardRef<AgentAnalysisPanelHandle, Age
             hasError: true,
             errorMessage: apiError.message || "Gemini 分析模型调用异常，请重试"
           }, targetMode);
+          onSimulationErrorRef.current?.(targetMode);
           return;
         }
 
@@ -2549,6 +2326,7 @@ export const AgentAnalysisPanel = React.forwardRef<AgentAnalysisPanelHandle, Age
         hasError: true,
         errorMessage: error.message || "Gemini 分析模型调用异常，请重试或检查专属 API Key"
       }, targetMode);
+      onSimulationErrorRef.current?.(targetMode);
     }
   };
 
@@ -2812,12 +2590,13 @@ export const AgentAnalysisPanel = React.forwardRef<AgentAnalysisPanelHandle, Age
           console.log("[callQwenAiApi] 正在解析视频输入素材...", item.url?.slice(0, 60));
           const finalVideoUrl = base64Data || item.url;
           const isWebm = (detectedMime && detectedMime.includes("webm")) || finalVideoUrl.startsWith("data:video/webm") || item.url.includes(".webm");
+          const videoCount = Math.max(1, itemsToProcess.filter((m) => m.type === "video").length);
 
           // 核心规约：
           // 1. 全模态模型 (qwen3.5-omni-plus, qwen-omni-turbo)：
           //    原生支持 video_url 视频文件！
-          //    如果是 MP4（无论是本地上传/录制的 base64 还是公网 URL），直接传入原生 video_url
-          //    如果是旧版浏览器录制残留的 webm base64（百炼算法端解码会报 Invalid video file），才降级为时序拼图
+          //    如果是 MP4（无论是本地上传/录制的 base64 还是公网 URL 且 <= 10MB），直接传入原生 video_url
+          //    如果是 WebM 或超大视频，降级为智能关键帧时序网格拼图（按时长动态 4~9 帧 + 变化峰值优先 + 等比防变形）
           if (isOmniModel) {
             const isBase64 = finalVideoUrl.startsWith("data:");
             const isTooLarge = isBase64 && finalVideoUrl.length > 10 * 1024 * 1024; // 阿里云百炼 Base64 视频 10MB 限制
@@ -2830,23 +2609,36 @@ export const AgentAnalysisPanel = React.forwardRef<AgentAnalysisPanelHandle, Age
                 video_url: { url: finalVideoUrl }
               });
             } else {
-              console.log("[callQwenAiApi] 检测到需转码/降级视频 (WebM、超大或Blob)，转换为标准时序矩阵图以规避百炼接口限制");
-              let frames: string[] = [];
+              console.log("[callQwenAiApi] 检测到需转码/降级视频 (WebM、超大或Blob)，启动智能关键帧抽取并合成时序网格图");
+              let extracted = { frames: [] as ExtractedVideoFrame[], durationSec: 0, candidateCount: 0, motionPeakCount: 0 };
               try {
-                frames = await extractFramesFromVideo(item.url, 4);
+                extracted = await extractSmartFramesFromVideo(item.url, {
+                  mode: "grid",
+                  maxFrames: 9,
+                  maxWidth: 800,
+                });
               } catch (err) {
-                console.warn("[callQwenAiApi] 视频抽取时序帧异常:", err);
+                console.warn("[callQwenAiApi] 视频智能抽帧异常:", err);
               }
 
-              if (frames.length > 0) {
-                const gridImage = await createGridImageFromFrames(frames);
+              if (extracted.frames.length > 0) {
+                const gridImage = await createSmartGridImageFromFrames(extracted.frames);
+                const durationLabel = formatVideoTimestamp(extracted.durationSec, extracted.durationSec < 20);
+                const timelineSummary = extracted.frames
+                  .map((f, idx) => `T${idx + 1}(${f.timeLabel}${f.isMotionPeak ? (lang === "en" ? " motion-peak" : " 变化显著") : ""})`)
+                  .join(" -> ");
+                console.log(
+                  `[callQwenAiApi] Omni 降级拼图：总时长 ${durationLabel}，扫描 ${extracted.candidateCount} 帧，精选 ${extracted.frames.length} 帧（含 ${extracted.motionPeakCount} 个变化峰值帧）`
+                );
                 contentPayload.push({
                   type: "image_url",
                   image_url: { url: gridImage }
                 });
                 contentPayload.push({
                   type: "text",
-                  text: `【现场录像多阶段时序全景图】以上为现场视频等间距截取的 ${frames.length} 格连续时序矩阵图（包含从 T1 到 T${frames.length} 的完整动态过程与空间变化）。请仔细研判现场通道畅通情况、物理隐患及违规动态。`
+                  text: lang === "en"
+                    ? `[Smart Video Keyframe Collage] Video duration: ${durationLabel}. Selected ${extracted.frames.length} chronological keyframes (including start/end anchors and ${extracted.motionPeakCount} motion-peak frames): ${timelineSummary}. Please analyze scene status, transient actions, hazards, and cite approximate timestamps when anomalies occur.`
+                    : `【现场录像智能关键帧时序全景图】视频总时长 ${durationLabel}，系统从 ${extracted.candidateCount} 个候选时间点中精选 ${extracted.frames.length} 格关键帧（覆盖首尾并优先保留 ${extracted.motionPeakCount} 个画面变化显著帧）：${timelineSummary}。请按时序研判现场状态、动态行为、瞬间违规与安全隐患，发现异常时尽量指明对应时间点。`
                 });
               } else if (!isBlob) {
                 contentPayload.push({
@@ -2856,26 +2648,54 @@ export const AgentAnalysisPanel = React.forwardRef<AgentAnalysisPanelHandle, Age
               }
             }
           } else {
-            // 2. 对于普通视觉模型 (qwen3.7-plus, qwen3-vl:8b 等)：
-            //    它们支持传入多张图片 (Multi-image)，通过抽取 4 帧连续高清时序帧进行综合比对
-            let frames: string[] = [];
+            // 2. 普通视觉模型 (qwen4-max, qwen3.7-plus, qwen3-vl 等)：
+            //    支持高清晰度多图输入，按视频时长动态抽取 4~12 帧（本地 Ollama 上限 8 帧），
+            //    结合帧间变化检测优先捕获运动/场景变化峰值帧，并逐帧附带精确时间戳标签。
+            const totalBudget = isOllama ? 8 : 12;
+            const perVideoMaxFrames = Math.max(4, Math.floor(totalBudget / videoCount));
+            let extracted = { frames: [] as ExtractedVideoFrame[], durationSec: 0, candidateCount: 0, motionPeakCount: 0 };
             try {
-              frames = await extractFramesFromVideo(item.url, 4);
+              extracted = await extractSmartFramesFromVideo(item.url, {
+                mode: "multi-image",
+                maxFrames: perVideoMaxFrames,
+                maxWidth: isOllama ? 800 : 1080,
+                quality: 0.84,
+              });
             } catch (err) {
-              console.warn("[callQwenAiApi] 视频抽取时序帧异常:", err);
+              console.warn("[callQwenAiApi] 视频智能抽帧异常:", err);
             }
 
-            if (frames.length > 0) {
-              console.log(`[callQwenAiApi] 视觉模型已提取 ${frames.length} 张高清时序关键帧传入`);
-              frames.forEach((frameBase64) => {
+            if (extracted.frames.length > 0) {
+              const durationLabel = formatVideoTimestamp(extracted.durationSec, extracted.durationSec < 20);
+              console.log(
+                `[callQwenAiApi] 视觉模型智能抽帧完成：总时长 ${durationLabel}，扫描 ${extracted.candidateCount} 帧，精选 ${extracted.frames.length} 张高清关键帧（含 ${extracted.motionPeakCount} 个变化峰值帧）`
+              );
+              contentPayload.push({
+                type: "text",
+                text: lang === "en"
+                  ? `[Smart Video Keyframes] Total duration: ${durationLabel}. Below are ${extracted.frames.length} chronological keyframes selected from ${extracted.candidateCount} sampled timestamps (covering start/end anchors and ${extracted.motionPeakCount} high-motion change frames):`
+                  : `【现场视频智能关键帧序列】视频总时长 ${durationLabel}，已从 ${extracted.candidateCount} 个候选时间点中按时序精选 ${extracted.frames.length} 张高清关键帧（含首尾帧与 ${extracted.motionPeakCount} 张画面变化显著帧）：`
+              });
+              extracted.frames.forEach((frame, idx) => {
+                const motionNote = frame.isMotionPeak
+                  ? (lang === "en" ? " · significant scene/motion change" : " · 画面变化显著")
+                  : "";
+                contentPayload.push({
+                  type: "text",
+                  text: lang === "en"
+                    ? `Video Frame T${idx + 1}/${extracted.frames.length} (Time ${frame.timeLabel}${motionNote})`
+                    : `视频帧 T${idx + 1}/${extracted.frames.length}（时间 ${frame.timeLabel}${motionNote}）`
+                });
                 contentPayload.push({
                   type: "image_url",
-                  image_url: { url: frameBase64 }
+                  image_url: { url: frame.dataUrl }
                 });
               });
               contentPayload.push({
                 type: "text",
-                text: `【现场录像时序切片】以上为现场视频等间距提取的 ${frames.length} 张连续时间帧画面，请结合前后帧的时序变化与动态行为研判隐患与合规性。`
+                text: lang === "en"
+                  ? `[Temporal Analysis Instruction] Synthesize all ${extracted.frames.length} video frames in chronological order, pay close attention to frames marked as significant motion change for transient violations or hazards, and specify the corresponding timestamp when reporting any issue.`
+                  : `【视频时序综合研判要求】请结合以上全部 ${extracted.frames.length} 张按时间排序的关键帧进行完整分析，重点核查标注“画面变化显著”的帧中是否存在瞬时违规、人员行为变化或突发隐患；如发现问题，请注明其大致发生时间点。`
               });
             } else if (item.url.startsWith("http://") || item.url.startsWith("https://")) {
               contentPayload.push({
@@ -3044,6 +2864,7 @@ export const AgentAnalysisPanel = React.forwardRef<AgentAnalysisPanelHandle, Age
             hasError: true,
             errorMessage: apiError.message || "千问模型调用异常"
           }, targetMode);
+          onSimulationErrorRef.current?.(targetMode);
           return;
         }
 
@@ -3077,7 +2898,9 @@ export const AgentAnalysisPanel = React.forwardRef<AgentAnalysisPanelHandle, Age
         updateInternalState({
           isThinking: false,
         }, targetMode);
-        setIsThoughtExpanded(false);
+        if (activeTabRef.current === targetMode) {
+          setIsThoughtExpanded(false);
+        }
 
         let currentIndex = 0;
         const executeNextNode = () => {
@@ -3345,12 +3168,44 @@ export const AgentAnalysisPanel = React.forwardRef<AgentAnalysisPanelHandle, Age
         hasError: true,
         errorMessage: error.message || "千问模型调用异常"
       }, targetMode);
+      onSimulationErrorRef.current?.(targetMode);
     }
   };
 
   // 模拟分析逻辑
   const startSimulation = (isManual: boolean = false) => {
     const targetMode = activeTab;
+
+    // 每次真正启动前再次强校验模型与素材模态兼容性：需要更换模型时立即停止执行
+    const liveIssue = evaluateModelModalityCompatibility({
+      aiMode,
+      modelName: getSelectedModelName(),
+      hasImage:
+        targetMode === "offline"
+          ? offlineAssets.some((a) => a.mimeType.startsWith("image/"))
+          : captures.length > 0,
+      hasVideo:
+        targetMode === "offline"
+          ? offlineAssets.some((a) => a.mimeType.startsWith("video/"))
+          : videos.length > 0,
+      hasAudio:
+        targetMode === "offline"
+          ? offlineAssets.some((a) => a.mimeType.startsWith("audio/"))
+          : audios.length > 0,
+      hasDocument:
+        targetMode === "offline" &&
+        offlineAssets.some(
+          (a) => !a.mimeType.startsWith("image/") && !a.mimeType.startsWith("video/") && !a.mimeType.startsWith("audio/"),
+        ),
+      tr,
+    });
+    if (liveIssue) {
+      updateInternalState({ isAnalyzing: false, isThinking: false }, targetMode);
+      if (activeRecordingTask) {
+        onStopRecordingTask({ clearAssets: false, clearAnalysis: true });
+      }
+      return;
+    }
 
     if (aiMode === "qwen") {
       callQwenAiApi(targetMode);
@@ -3757,7 +3612,7 @@ export const AgentAnalysisPanel = React.forwardRef<AgentAnalysisPanelHandle, Age
               )
             ))}
 
-            {/* 视频缩略图 - 动画完成后显示 */}
+            {/* 视频缩略图 - 动画完成后显示（默认展示视频首帧画面） */}
             {videos.map((vid) => (
               completedAnimationIds.has(vid.id) && (
                 <motion.div
@@ -3767,17 +3622,21 @@ export const AgentAnalysisPanel = React.forwardRef<AgentAnalysisPanelHandle, Age
                   className="inline-block"
                 >
                   <div
-                    className="relative h-20 w-32 cursor-pointer overflow-hidden rounded-lg border border-slate-800 group shadow-lg bg-slate-900"
-                    onClick={() => setShowVideoModal({ url: vid.url })}
+                    className="relative h-20 w-32 cursor-pointer overflow-hidden rounded-lg border border-slate-800 group shadow-lg bg-slate-950"
+                    onClick={() => setShowVideoModal({ url: vid.url, poster: vid.poster })}
                   >
-                    {/* 使用第一张截图作为视频预览图，如果没有则使用视频图标 */}
-                    {captures.length > 0 ? (
-                      <img src={captures[0].image} className="h-full w-full object-cover opacity-60" alt="Video Thumbnail" />
-                    ) : (
-                      <div className="flex h-full w-full items-center justify-center bg-slate-950">
-                        <Film className="h-6 w-6 text-slate-700" />
-                      </div>
-                    )}
+                    <VideoThumbnail
+                      src={vid.url}
+                      poster={vid.poster}
+                      alt={tr("视频首帧", "Video Thumbnail")}
+                      className="h-full w-full object-cover transition-transform duration-300 group-hover:scale-105"
+                      fallback={
+                        <div className="flex h-full w-full items-center justify-center bg-slate-950">
+                          <Film className="h-6 w-6 text-slate-600" />
+                        </div>
+                      }
+                    />
+                    <div className="pointer-events-none absolute inset-0 bg-gradient-to-t from-black/50 via-black/15 to-transparent" />
 
                     {/* 删除按钮（常驻可见，适配 Pad 触控点击） */}
                     <button
@@ -3792,12 +3651,12 @@ export const AgentAnalysisPanel = React.forwardRef<AgentAnalysisPanelHandle, Age
                       <Trash2 className="h-3 w-3" />
                     </button>
 
-                    <div className="absolute inset-0 flex items-center justify-center">
-                      <div className="flex h-8 w-8 items-center justify-center rounded-full bg-blue-600/80 text-white shadow-lg transition-transform group-hover:scale-110">
+                    <div className="pointer-events-none absolute inset-0 flex items-center justify-center">
+                      <div className="flex h-8 w-8 items-center justify-center rounded-full bg-blue-600/85 text-white shadow-lg ring-1 ring-white/20 backdrop-blur-xs transition-transform group-hover:scale-110">
                         <Play className="h-4 w-4 fill-current ml-0.5" />
                       </div>
                     </div>
-                    <div className="absolute left-1.5 bottom-1.5 rounded bg-black/60 px-1 py-0.5 backdrop-blur-sm">
+                    <div className="pointer-events-none absolute left-1.5 bottom-1.5 rounded bg-black/65 px-1 py-0.5 backdrop-blur-sm">
                       <Film className="h-2.5 w-2.5 text-purple-400" />
                     </div>
                   </div>
@@ -3941,9 +3800,11 @@ export const AgentAnalysisPanel = React.forwardRef<AgentAnalysisPanelHandle, Age
               >
                 <video
                   src={showVideoModal.url}
+                  poster={showVideoModal.poster}
                   controls
                   autoPlay
-                  className="h-auto w-auto max-h-[85vh] object-contain"
+                  playsInline
+                  className="h-auto w-auto max-h-[85vh] max-w-[85vw] object-contain"
                 />
                 <div className="absolute right-4 top-4">
                   <button
@@ -4009,23 +3870,240 @@ export const AgentAnalysisPanel = React.forwardRef<AgentAnalysisPanelHandle, Age
         </AnimatePresence>
 
         {/* 加载与捕获状态提示 */}
-        {(isAnalyzing || isCapturing) && !trace && (
-          <div className="flex min-h-[200px] flex-col items-center justify-center space-y-4 rounded-2xl border border-blue-900/20 bg-blue-950/5 p-8 shadow-inner">
-            <div className="relative">
-              <div className="h-12 w-12 rounded-full border-2 border-blue-500/20" />
-              <div className="absolute top-0 h-12 w-12 animate-spin rounded-full border-2 border-t-blue-500" />
-              <Cpu className="absolute left-1/2 top-1/2 h-5 w-5 -translate-x-1/2 -translate-y-1/2 text-blue-400" />
-            </div>
-            <div className="text-center">
-              <div className="text-sm font-bold text-slate-100">
-                {isCapturing ? tr("正在采集素材", "Capturing Assets") : tr("正在初始化 Agent 节点", "Initializing Agent Nodes")}
+        {(isAnalyzing || isCapturing) && !trace && (() => {
+          const recCfg = activeRecordingTask?.config;
+          const captureSteps = [
+            {
+              key: "image",
+              enabled: recCfg ? recCfg.imageCaptureEnabled : captures.length > 0,
+              done: captures.length > 0,
+              label: tr("画面抓拍", "Snapshot"),
+              icon: Camera,
+            },
+            {
+              key: "video",
+              enabled: recCfg ? recCfg.videoEnabled : videos.length > 0 || !recCfg,
+              done: videos.length > 0,
+              label: tr("视频录制", "Video Clip"),
+              icon: Film,
+            },
+            {
+              key: "audio",
+              enabled: recCfg ? recCfg.audioEnabled : audios.length > 0,
+              done: audios.length > 0,
+              label: tr("音频采集", "Audio Clip"),
+              icon: Mic,
+            },
+          ].filter((s) => s.enabled || s.done);
+
+          const activeCaptureIdx = captureSteps.findIndex((s) => !s.done);
+          const initSteps = [
+            { key: "lib", label: tr("加载样本库", "Load Samples"), icon: Database },
+            { key: "net", label: tr("构建研判链路", "Build Pipeline"), icon: Network },
+            { key: "ai", label: tr("启动多模态推理", "Launch Inference"), icon: Brain },
+          ];
+
+          return (
+            <motion.div
+              initial={{ opacity: 0, scale: 0.985 }}
+              animate={{ opacity: 1, scale: 1 }}
+              transition={{ duration: 0.25 }}
+              className="relative flex flex-1 min-h-[280px] flex-col items-center justify-center overflow-hidden rounded-2xl border border-cyan-500/25 bg-gradient-to-b from-[#0d182b] via-[#0a1222] to-[#080d1a] p-6 text-center shadow-[inset_0_1px_0_rgba(56,189,248,0.12)]"
+            >
+              {/* 背景科技网格 */}
+              <div
+                className="pointer-events-none absolute inset-0 opacity-[0.07]"
+                style={{
+                  backgroundImage:
+                    "linear-gradient(to right, #38bdf8 1px, transparent 1px), linear-gradient(to bottom, #38bdf8 1px, transparent 1px)",
+                  backgroundSize: "24px 24px",
+                }}
+              />
+
+              {/* 中心径向环境辉光 */}
+              <div
+                className="pointer-events-none absolute inset-0"
+                style={{
+                  background: isCapturing
+                    ? "radial-gradient(circle at 50% 42%, rgba(34, 211, 238, 0.16) 0%, rgba(37, 99, 235, 0.06) 38%, transparent 72%)"
+                    : "radial-gradient(circle at 50% 42%, rgba(59, 130, 246, 0.18) 0%, rgba(99, 102, 241, 0.06) 38%, transparent 72%)",
+                }}
+              />
+
+              {/* 纵向激光扫描光带 */}
+              <motion.div
+                aria-hidden="true"
+                className="pointer-events-none absolute inset-x-0 h-16"
+                style={{
+                  background: isCapturing
+                    ? "linear-gradient(to bottom, transparent, rgba(34, 211, 238, 0.14), rgba(34, 211, 238, 0.03), transparent)"
+                    : "linear-gradient(to bottom, transparent, rgba(96, 165, 250, 0.14), rgba(96, 165, 250, 0.03), transparent)",
+                }}
+                animate={{ top: ["-18%", "108%"] }}
+                transition={{ duration: 2.8, repeat: Infinity, ease: "easeInOut" }}
+              />
+
+              {/* 四角 HUD 定位角标 */}
+              <span className="pointer-events-none absolute top-3 left-3 h-3 w-3 border-t-2 border-l-2 border-cyan-400/45 rounded-tl-sm" />
+              <span className="pointer-events-none absolute top-3 right-3 h-3 w-3 border-t-2 border-r-2 border-cyan-400/45 rounded-tr-sm" />
+              <span className="pointer-events-none absolute bottom-3 left-3 h-3 w-3 border-b-2 border-l-2 border-cyan-400/45 rounded-bl-sm" />
+              <span className="pointer-events-none absolute bottom-3 right-3 h-3 w-3 border-b-2 border-r-2 border-cyan-400/45 rounded-br-sm" />
+
+              {/* 核心动态视觉轨道图标 */}
+              <div className="relative z-10 mb-5 flex h-24 w-24 items-center justify-center">
+                {/* 扩散雷达脉冲波纹 */}
+                <motion.span
+                  className={`absolute inset-1 rounded-full border ${
+                    isCapturing ? "border-cyan-400/45" : "border-blue-400/45"
+                  }`}
+                  animate={{ scale: [0.85, 1.48], opacity: [0.6, 0] }}
+                  transition={{ duration: 2.2, repeat: Infinity, ease: "easeOut" }}
+                />
+                <motion.span
+                  className={`absolute inset-1 rounded-full border ${
+                    isCapturing ? "border-cyan-400/35" : "border-indigo-400/35"
+                  }`}
+                  animate={{ scale: [0.85, 1.48], opacity: [0.5, 0] }}
+                  transition={{ duration: 2.2, delay: 1.1, repeat: Infinity, ease: "easeOut" }}
+                />
+
+                {/* 外圈虚线慢速旋转轨道 */}
+                <motion.div
+                  className={`absolute inset-0 rounded-full border border-dashed ${
+                    isCapturing ? "border-cyan-400/40" : "border-blue-400/40"
+                  }`}
+                  animate={{ rotate: 360 }}
+                  transition={{ duration: 12, repeat: Infinity, ease: "linear" }}
+                />
+
+                {/* 中圈逆向高速光弧 */}
+                <motion.div
+                  className={`absolute inset-2 rounded-full border-2 border-transparent ${
+                    isCapturing
+                      ? "border-t-cyan-400 border-r-blue-500/70"
+                      : "border-t-blue-400 border-r-indigo-400/70"
+                  }`}
+                  animate={{ rotate: -360 }}
+                  transition={{ duration: 2.4, repeat: Infinity, ease: "linear" }}
+                />
+
+                {/* 中心发光玻璃核心 */}
+                <motion.div
+                  animate={{ scale: [1, 1.05, 1] }}
+                  transition={{ duration: 2, repeat: Infinity, ease: "easeInOut" }}
+                  className={`relative flex h-14 w-14 items-center justify-center rounded-2xl border backdrop-blur-md ${
+                    isCapturing
+                      ? "border-cyan-400/50 bg-gradient-to-br from-cyan-500/20 to-blue-600/20 shadow-[0_0_28px_rgba(34,211,238,0.32)]"
+                      : "border-blue-400/50 bg-gradient-to-br from-blue-500/20 to-indigo-600/20 shadow-[0_0_28px_rgba(59,130,246,0.32)]"
+                  }`}
+                >
+                  {isCapturing ? (
+                    <Activity className="h-6 w-6 text-cyan-300" />
+                  ) : (
+                    <Cpu className="h-6 w-6 text-blue-300" />
+                  )}
+                </motion.div>
               </div>
-              <div className="mt-1 text-[10px] text-slate-500 max-w-[200px] mx-auto">
-                {isCapturing ? tr("系统正在截取实时画面并录制音频/视频...", "Capturing live frames and recording media...") : tr("正在分配算力资源并加载知识库...", "Allocating compute resources and loading knowledge base...")}
+
+              {/* 状态徽章与主副标题 */}
+              <div className="relative z-10 flex flex-col items-center">
+                <div
+                  className={`mb-2 inline-flex items-center gap-1.5 rounded-full border px-2.5 py-0.5 font-mono text-[10px] font-bold uppercase tracking-[0.18em] ${
+                    isCapturing
+                      ? "border-cyan-400/35 bg-cyan-950/60 text-cyan-300"
+                      : "border-blue-400/35 bg-blue-950/60 text-blue-300"
+                  }`}
+                >
+                  <span
+                    className={`h-1.5 w-1.5 rounded-full animate-pulse ${
+                      isCapturing ? "bg-cyan-400" : "bg-blue-400"
+                    }`}
+                  />
+                  {isCapturing ? "LIVE CAPTURE" : "AI ENGINE INIT"}
+                </div>
+
+                <h4 className="text-[15px] font-extrabold tracking-wide text-slate-100">
+                  {isCapturing
+                    ? tr("正在采集现场多模态素材", "Capturing Live Multimodal Assets")
+                    : tr("正在初始化 AI 研判节点", "Initializing AI Agent Nodes")}
+                </h4>
+
+                <p className="mt-1.5 max-w-[300px] text-xs leading-relaxed text-slate-400">
+                  {isCapturing
+                    ? tr(
+                        "系统正在同步抓取实时高清画面并录制音视频片段，完成后自动推送研判...",
+                        "Capturing live HD frames and recording media clips; analysis will start automatically...",
+                      )
+                    : tr(
+                        "正在分配推理算力、装载样本基准库并编排多模态分析链路...",
+                        "Allocating inference compute, loading baselines, and preparing the analysis pipeline...",
+                      )}
+                </p>
+
+                {/* 分阶段实时进度胶囊 */}
+                {isCapturing && captureSteps.length > 0 && (
+                  <div className="mt-4 flex flex-wrap items-center justify-center gap-2">
+                    {captureSteps.map((step, idx) => {
+                      const StepIcon = step.icon;
+                      const isCurrent = !step.done && (activeCaptureIdx === idx || activeCaptureIdx === -1);
+                      return (
+                        <div
+                          key={step.key}
+                          className={`inline-flex items-center gap-1.5 rounded-xl border px-2.5 py-1 text-[11px] font-semibold transition-all ${
+                            step.done
+                              ? "border-emerald-500/40 bg-emerald-950/45 text-emerald-300"
+                              : isCurrent
+                                ? "border-cyan-400/50 bg-cyan-950/55 text-cyan-200 shadow-[0_0_12px_rgba(34,211,238,0.2)]"
+                                : "border-slate-800 bg-slate-900/60 text-slate-500"
+                          }`}
+                        >
+                          {step.done ? (
+                            <CheckCircle2 className="h-3.5 w-3.5 text-emerald-400" />
+                          ) : (
+                            <StepIcon className={`h-3.5 w-3.5 ${isCurrent ? "text-cyan-300 animate-pulse" : "text-slate-500"}`} />
+                          )}
+                          <span>{step.label}</span>
+                        </div>
+                      );
+                    })}
+                  </div>
+                )}
+
+                {!isCapturing && (
+                  <div className="mt-4 flex flex-wrap items-center justify-center gap-2">
+                    {initSteps.map((step, idx) => {
+                      const StepIcon = step.icon;
+                      return (
+                        <motion.div
+                          key={step.key}
+                          animate={{ opacity: [0.55, 1, 0.55] }}
+                          transition={{ duration: 1.8, delay: idx * 0.45, repeat: Infinity, ease: "easeInOut" }}
+                          className="inline-flex items-center gap-1.5 rounded-xl border border-blue-500/30 bg-blue-950/40 px-2.5 py-1 text-[11px] font-semibold text-blue-200"
+                        >
+                          <StepIcon className="h-3.5 w-3.5 text-blue-400" />
+                          <span>{step.label}</span>
+                        </motion.div>
+                      );
+                    })}
+                  </div>
+                )}
+
+                {/* 底部流动光效进度条 */}
+                <div className="mt-5 h-1 w-48 overflow-hidden rounded-full bg-slate-800/90">
+                  <motion.div
+                    className={`h-full w-2/5 rounded-full ${
+                      isCapturing
+                        ? "bg-gradient-to-r from-transparent via-cyan-400 to-blue-500 shadow-[0_0_10px_rgba(34,211,238,0.8)]"
+                        : "bg-gradient-to-r from-transparent via-blue-400 to-indigo-500 shadow-[0_0_10px_rgba(96,165,250,0.8)]"
+                    }`}
+                    animate={{ x: ["-120%", "260%"] }}
+                    transition={{ duration: 1.6, repeat: Infinity, ease: "easeInOut" }}
+                  />
+                </div>
               </div>
-            </div>
-          </div>
-        )}
+            </motion.div>
+          );
+        })()}
 
         {/* 错误状态提示与重试/重置按钮 (无 trace 时显示) */}
         {hasError && !trace && (
@@ -4945,17 +5023,30 @@ export const AgentAnalysisPanel = React.forwardRef<AgentAnalysisPanelHandle, Age
                             <span className="text-[9px] font-bold text-slate-500 shrink-0 uppercase tracking-wider">{tr("采集素材", "Assets")}</span>
                             <div className="flex -space-x-1.5 overflow-hidden">
                               {[
-                                ...(item.captures || []).map(c => ({ type: "image" as const, id: c.id, url: c.image })),
-                                ...(item.videos || []).map(v => ({ type: "video" as const, id: v.id, url: v.url })),
-                                ...(item.audios || []).map(a => ({ type: "audio" as const, id: a.id, url: a.url }))
+                                ...(item.captures || []).map(c => ({ type: "image" as const, id: c.id, url: c.image, poster: undefined })),
+                                ...(item.videos || []).map(v => ({ type: "video" as const, id: v.id, url: v.url, poster: v.poster || (!item.captures?.length ? item.thumbnail : undefined) })),
+                                ...(item.audios || []).map(a => ({ type: "audio" as const, id: a.id, url: a.url, poster: undefined }))
                               ].slice(0, 4).map((media) => (
-                                <div key={media.id} className="h-5 w-8 overflow-hidden rounded-[3px] border border-slate-950 ring-1 ring-slate-800/80 shrink-0 shadow bg-slate-900 flex items-center justify-center">
+                                <div key={media.id} className="relative h-5 w-8 overflow-hidden rounded-[3px] border border-slate-950 ring-1 ring-slate-800/80 shrink-0 shadow bg-slate-900 flex items-center justify-center">
                                   {media.type === "image" ? (
                                     <img src={media.url} className="h-full w-full object-cover" alt="" />
                                   ) : media.type === "video" ? (
-                                    <div className="flex items-center justify-center h-full w-full bg-indigo-950 text-indigo-400">
-                                      <Film className="h-2.5 w-2.5 shrink-0" />
-                                    </div>
+                                    <>
+                                      <VideoThumbnail
+                                        src={media.url}
+                                        poster={media.poster}
+                                        alt=""
+                                        className="h-full w-full object-cover"
+                                        fallback={
+                                          <div className="flex items-center justify-center h-full w-full bg-indigo-950 text-indigo-400">
+                                            <Film className="h-2.5 w-2.5 shrink-0" />
+                                          </div>
+                                        }
+                                      />
+                                      <div className="pointer-events-none absolute inset-0 flex items-center justify-center bg-black/25">
+                                        <Play className="h-2 w-2 fill-white text-white" />
+                                      </div>
+                                    </>
                                   ) : (
                                     <div className="flex items-center justify-center h-full w-full bg-pink-950 text-pink-400">
                                       <Music className="h-2.5 w-2.5 shrink-0" />

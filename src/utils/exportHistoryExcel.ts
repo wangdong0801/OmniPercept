@@ -162,12 +162,21 @@ export async function exportHistoryToXlsx(
     views: [{ state: "frozen", ySplit: 1 }],
   });
 
+  const getRecordPreviewImages = (rec: AnalysisHistoryItem): string[] => {
+    const captureImgs = (rec.captures || []).map((c) => c.image).filter(Boolean);
+    if (captureImgs.length > 0) return captureImgs;
+    const videoPosters = (rec.videos || []).map((v) => v.poster).filter((p): p is string => Boolean(p));
+    if (videoPosters.length > 0) return videoPosters;
+    if (rec.thumbnail) return [rec.thumbnail];
+    return [];
+  };
+
   // 实际取记录最大图片数（与 maxImagesPerRow 取较小值，至少 1 列“现场主图”）
   const actualMaxImages = Math.max(
     1,
     Math.min(
       maxImagesPerRow,
-      records.reduce((max, r) => Math.max(max, r.captures?.length || 0), 0)
+      records.reduce((max, r) => Math.max(max, getRecordPreviewImages(r).length), 0)
     )
   );
 
@@ -250,7 +259,8 @@ export async function exportHistoryToXlsx(
       : "-";
 
     const reviewStatus: ReviewStatus = rec.reviewStatus || "pending";
-    const captureCount = rec.captures?.length || 0;
+    const previewImages = getRecordPreviewImages(rec);
+    const captureCount = previewImages.length;
 
     const rowData: Record<string, string | number> = {
       index: i + 1,
@@ -345,12 +355,12 @@ export async function exportHistoryToXlsx(
       reviewCell.font = { name: "Microsoft YaHei", size: 9.5, bold: true, color: { argb: "FFA16207" } };
     }
 
-    // 嵌入现场原图（按比例缩放适应单元格区域）
-    const imagesToEmbed = (rec.captures || []).slice(0, actualMaxImages);
+    // 嵌入现场原图（若为纯视频记录则自动嵌入视频首帧封面，按比例缩放适应单元格区域）
+    const imagesToEmbed = previewImages.slice(0, actualMaxImages);
     for (let imgIdx = 0; imgIdx < imagesToEmbed.length; imgIdx++) {
-      const cap = imagesToEmbed[imgIdx];
-      if (!cap?.image) continue;
-      const normalized = await normalizeImageToJpeg(cap.image, 1280);
+      const imgSrc = imagesToEmbed[imgIdx];
+      if (!imgSrc) continue;
+      const normalized = await normalizeImageToJpeg(imgSrc, 1280);
       if (!normalized) {
         row.getCell(`img_${imgIdx}`).value = "图片加载失败";
         continue;

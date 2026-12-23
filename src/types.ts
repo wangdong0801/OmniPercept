@@ -72,6 +72,7 @@ export interface OfflineAssetItem {
   name: string;
   mimeType: string;
   dataUrl: string;
+  poster?: string;
   createdAt: string;
   sourceLabel: string;
 }
@@ -177,7 +178,7 @@ export interface AnalysisHistoryItem {
   templateName: string;
   mode: AiWorkspaceTab;
   captures: { id: string; image: string; rect: DOMRect | null }[];
-  videos: { id: string; url: string; rect: DOMRect | null }[];
+  videos: { id: string; url: string; poster?: string; rect: DOMRect | null }[];
   audios: { id: string; url: string; rect: DOMRect | null }[];
   trace: AgentAnalysisTrace | null;
   result: AgentAnalysisResult | null;

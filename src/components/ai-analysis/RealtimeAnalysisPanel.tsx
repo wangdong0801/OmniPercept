@@ -25,6 +25,8 @@ import {
 } from "../../utils/ezvizService";
 import { useI18n } from "../../lib/i18n";
 import { useAdaptiveLayout } from "../../lib/useAdaptiveLayout";
+import { isWithinRecordingTimeRange, loadRecordingConfigDraft } from "../../utils/recordingConfig";
+import { evaluateModelModalityCompatibility, getSelectedModelName } from "../../utils/modelModality";
 
 const DEFAULT_STREAM_URL = "ezopen://open.ys7.com/GG1317579/1.hd.live";
 
@@ -212,6 +214,7 @@ interface RealtimeAnalysisPanelProps {
   error: string | null;
   connectVersion: number;
   activeTab: AiWorkspaceTab;
+  aiMode?: "mock" | "local" | "gemini" | "qwen";
   isVisible?: boolean;
   activeRecordingTask: RecordingTask | null;
   nextTriggerTime?: number | null;
@@ -235,6 +238,7 @@ export const RealtimeAnalysisPanel = React.forwardRef<RealtimeAnalysisPanelHandl
       error,
       connectVersion,
       activeTab,
+      aiMode = "qwen",
       isVisible = true,
       activeRecordingTask,
       countdown,
@@ -253,6 +257,20 @@ export const RealtimeAnalysisPanel = React.forwardRef<RealtimeAnalysisPanelHandl
     const { tr } = useI18n();
     const { isDesktopLayout, isTouchPrimary } = useAdaptiveLayout();
     const useHorizontalDock = isDesktopLayout && !isTouchPrimary;
+    const [selectedModelName, setSelectedModelName] = useState<string>(() => getSelectedModelName());
+
+    useEffect(() => {
+      const syncModel = (e: Event) => {
+        const customDetail = (e as CustomEvent<string>).detail;
+        setSelectedModelName(customDetail || getSelectedModelName());
+      };
+      window.addEventListener("ai-model-changed", syncModel);
+      window.addEventListener("storage", syncModel);
+      return () => {
+        window.removeEventListener("ai-model-changed", syncModel);
+        window.removeEventListener("storage", syncModel);
+      };
+    }, []);
 
     const playerContainerRef = useRef<HTMLDivElement>(null);
     const playerSlotRef = useRef<HTMLDivElement | null>(null);
@@ -293,15 +311,9 @@ export const RealtimeAnalysisPanel = React.forwardRef<RealtimeAnalysisPanelHandl
     const manualVideoTimerRef = useRef<number | null>(null);
     const manualAudioTimerRef = useRef<number | null>(null);
 
-    const resolveRecordingConfig = useCallback(() => {
+    const resolveRecordingConfig = useCallback((): RecordingConfig => {
       if (activeRecordingTask?.config) return activeRecordingTask.config;
-      const draft = localStorage.getItem("recording_config_draft");
-      if (!draft) return null;
-      try {
-        return JSON.parse(draft) as RecordingConfig;
-      } catch {
-        return null;
-      }
+      return loadRecordingConfigDraft();
     }, [activeRecordingTask]);
 
     const internalCaptureScreenshot = useCallback(async () => {
@@ -456,21 +468,35 @@ export const RealtimeAnalysisPanel = React.forwardRef<RealtimeAnalysisPanelHandl
           if (stream.getTracks().length === 0) return;
 
           recordedChunksRef.current = [];
-          const mimeType = MediaRecorder.isTypeSupported("video/mp4;codecs=avc1,mp4a.40.2")
-            ? "video/mp4;codecs=avc1,mp4a.40.2"
-            : MediaRecorder.isTypeSupported("video/mp4;codecs=avc1")
-              ? "video/mp4;codecs=avc1"
-              : MediaRecorder.isTypeSupported("video/mp4")
-                ? "video/mp4"
-                : MediaRecorder.isTypeSupported("video/webm;codecs=vp9")
-                  ? "video/webm;codecs=vp9"
-                  : MediaRecorder.isTypeSupported("video/webm;codecs=vp8")
-                    ? "video/webm;codecs=vp8"
-                    : "video/webm";
+          const isAudioOnly = !videoEnabled && audioEnabled;
+          const mimeType = isAudioOnly
+            ? MediaRecorder.isTypeSupported("audio/webm;codecs=opus")
+              ? "audio/webm;codecs=opus"
+              : MediaRecorder.isTypeSupported("audio/webm")
+                ? "audio/webm"
+                : MediaRecorder.isTypeSupported("audio/mp4")
+                  ? "audio/mp4"
+                  : MediaRecorder.isTypeSupported("audio/ogg;codecs=opus")
+                    ? "audio/ogg;codecs=opus"
+                    : ""
+            : MediaRecorder.isTypeSupported("video/mp4;codecs=avc1,mp4a.40.2")
+              ? "video/mp4;codecs=avc1,mp4a.40.2"
+              : MediaRecorder.isTypeSupported("video/mp4;codecs=avc1")
+                ? "video/mp4;codecs=avc1"
+                : MediaRecorder.isTypeSupported("video/mp4")
+                  ? "video/mp4"
+                  : MediaRecorder.isTypeSupported("video/webm;codecs=vp9")
+                    ? "video/webm;codecs=vp9"
+                    : MediaRecorder.isTypeSupported("video/webm;codecs=vp8")
+                      ? "video/webm;codecs=vp8"
+                      : "video/webm";
 
-          recordingMimeTypeRef.current = mimeType;
+          recordingMimeTypeRef.current = mimeType || (isAudioOnly ? "audio/webm" : "video/webm");
 
-          const recorder = new MediaRecorder(stream, { mimeType, videoBitsPerSecond: 2500000 });
+          const recorderOptions: MediaRecorderOptions = isAudioOnly
+            ? { ...(mimeType ? { mimeType } : {}), audioBitsPerSecond: 128000 }
+            : { ...(mimeType ? { mimeType } : {}), videoBitsPerSecond: 2500000 };
+          const recorder = new MediaRecorder(stream, recorderOptions);
 
           recorder.ondataavailable = (event) => {
             if (event.data && event.data.size > 0) {
@@ -1589,7 +1615,13 @@ export const RealtimeAnalysisPanel = React.forwardRef<RealtimeAnalysisPanelHandl
           <div
             className={
               isDesktopLayout
-                ? "relative overflow-hidden rounded-2xl border border-slate-800 bg-slate-950 flex-grow flex flex-col min-h-0"
+                ? `relative overflow-hidden rounded-2xl border bg-slate-950 flex-grow flex flex-col min-h-0 transition-colors ${
+                    activeRecordingTask
+                      ? countdown === -1
+                        ? "border-amber-500/50 shadow-[0_0_20px_rgba(245,158,11,0.12)]"
+                        : "border-blue-500/55 shadow-[0_0_24px_rgba(37,99,235,0.18)]"
+                      : "border-slate-800"
+                  }`
                 : "w-full h-full relative"
             }
           >
@@ -1653,27 +1685,63 @@ export const RealtimeAnalysisPanel = React.forwardRef<RealtimeAnalysisPanelHandl
             {/* Floating Action Controls: Desktop Web 右侧居中竖向悬浮条（避开播放器右上角原生按钮），Pad 端保持原有紧凑竖向条 */}
             {useHorizontalDock ? (
               <>
-                {(isManualVideoRecording || isManualAudioRecording || activeRecordingTask) && (
-                  <div className="absolute left-3 top-14 flex items-center gap-2 z-20">
-                    {(isManualVideoRecording || isManualAudioRecording) && (
-                      <div className="flex items-center gap-2 rounded-full bg-red-600/90 px-3 py-1.5 text-[10px] font-bold text-white shadow-lg backdrop-blur-md">
-                        <div className="h-1.5 w-1.5 rounded-full bg-white animate-pulse" />
-                        <span>{isManualVideoRecording ? "REC" : "AUDIO"}</span>
-                        <span className="font-mono">
-                          {isManualVideoRecording
-                            ? `${Math.floor(manualVideoDuration / 60).toString().padStart(2, "0")}:${(manualVideoDuration % 60).toString().padStart(2, "0")}`
-                            : `${Math.floor(manualAudioDuration / 60).toString().padStart(2, "0")}:${(manualAudioDuration % 60).toString().padStart(2, "0")}`}
-                        </span>
-                      </div>
-                    )}
-                    {activeRecordingTask && (
-                      <div className="flex items-center gap-2 rounded-full border border-red-900/50 bg-red-950/60 px-3 py-1.5 backdrop-blur-md">
-                        <div className="h-2 w-2 rounded-full bg-red-500 animate-pulse" />
-                        <span className="text-[10px] font-bold text-red-400 uppercase tracking-wider">
-                          {tr("正在自动分析", "Auto Analyzing")}
-                        </span>
-                      </div>
-                    )}
+                {(isManualVideoRecording || isManualAudioRecording) && (
+                  <div className="absolute left-3 top-3 flex items-center gap-2 z-20 pointer-events-none">
+                    <div className="flex items-center gap-2 rounded-full border border-red-400/50 bg-red-600/90 px-3 py-1.5 text-[11px] font-bold text-white shadow-[0_4px_16px_rgba(220,38,38,0.45)] backdrop-blur-md">
+                      <span className="relative flex h-2 w-2">
+                        <span className="absolute inline-flex h-full w-full rounded-full bg-white opacity-75 animate-ping" />
+                        <span className="relative inline-flex h-2 w-2 rounded-full bg-white" />
+                      </span>
+                      <span>{isManualVideoRecording ? "REC" : "AUDIO"}</span>
+                      <span className="font-mono tabular-nums">
+                        {isManualVideoRecording
+                          ? `${Math.floor(manualVideoDuration / 60).toString().padStart(2, "0")}:${(manualVideoDuration % 60).toString().padStart(2, "0")}`
+                          : `${Math.floor(manualAudioDuration / 60).toString().padStart(2, "0")}:${(manualAudioDuration % 60).toString().padStart(2, "0")}`}
+                      </span>
+                    </div>
+                  </div>
+                )}
+
+                {activeRecordingTask && (
+                  <div className="absolute top-3 left-1/2 -translate-x-1/2 z-20 pointer-events-none">
+                    <div
+                      className={`flex items-center gap-2.5 rounded-full border px-4 py-1.5 backdrop-blur-md transition-all ${
+                        countdown === -1
+                          ? "border-amber-400/60 bg-amber-950/85 shadow-[0_4px_20px_rgba(245,158,11,0.35)] ring-1 ring-amber-400/25"
+                          : "border-rose-400/65 bg-slate-950/88 shadow-[0_4px_24px_rgba(244,63,94,0.42)] ring-1 ring-rose-500/30"
+                      }`}
+                    >
+                      <span className="relative flex h-2.5 w-2.5 shrink-0">
+                        <span
+                          className={`absolute inline-flex h-full w-full rounded-full opacity-75 animate-ping ${
+                            countdown === -1 ? "bg-amber-400" : "bg-rose-400"
+                          }`}
+                        />
+                        <span
+                          className={`relative inline-flex h-2.5 w-2.5 rounded-full ${
+                            countdown === -1 ? "bg-amber-400" : "bg-rose-500"
+                          }`}
+                        />
+                      </span>
+                      <span
+                        className={`text-xs font-extrabold tracking-wider whitespace-nowrap ${
+                          countdown === -1 ? "text-amber-200" : "text-white"
+                        }`}
+                      >
+                        {countdown === -1
+                          ? tr("非生效时段 · 自动分析待机中", "Off-Schedule · Auto Scan Paused")
+                          : tr("正在自动分析", "Auto Analyzing")}
+                      </span>
+                      {countdown !== null && countdown !== undefined && countdown >= 0 && (
+                        <>
+                          <span className="h-3.5 w-px bg-white/20" />
+                          <span className="inline-flex items-center gap-1 font-mono text-xs font-extrabold text-cyan-300 tabular-nums whitespace-nowrap">
+                            <Zap className="h-3 w-3 fill-cyan-400 text-cyan-400" />
+                            {tr(`下次 ${countdown}s`, `Next ${countdown}s`)}
+                          </span>
+                        </>
+                      )}
+                    </div>
                   </div>
                 )}
 
@@ -1738,11 +1806,44 @@ export const RealtimeAnalysisPanel = React.forwardRef<RealtimeAnalysisPanelHandl
                 )}
 
                 {activeRecordingTask && (
-                  <div className="absolute left-3 top-3 flex items-center gap-1.5 rounded-full border border-red-900/50 bg-red-950/60 px-2.5 py-1 backdrop-blur-md z-15">
-                    <div className="h-1.5 w-1.5 rounded-full bg-red-500 animate-pulse" />
-                    <span className="text-[9px] font-bold text-red-400 uppercase tracking-wider">
-                      {tr("自动任务运行中", "Auto Task Running")}
-                    </span>
+                  <div className="absolute top-2.5 left-1/2 -translate-x-1/2 z-20 pointer-events-none">
+                    <div
+                      className={`flex items-center gap-2 rounded-full border px-3 py-1 backdrop-blur-md ${
+                        countdown === -1
+                          ? "border-amber-400/60 bg-amber-950/85 shadow-[0_4px_16px_rgba(245,158,11,0.3)]"
+                          : "border-rose-400/65 bg-slate-950/88 shadow-[0_4px_20px_rgba(244,63,94,0.4)] ring-1 ring-rose-500/25"
+                      }`}
+                    >
+                      <span className="relative flex h-2 w-2 shrink-0">
+                        <span
+                          className={`absolute inline-flex h-full w-full rounded-full opacity-75 animate-ping ${
+                            countdown === -1 ? "bg-amber-400" : "bg-rose-400"
+                          }`}
+                        />
+                        <span
+                          className={`relative inline-flex h-2 w-2 rounded-full ${
+                            countdown === -1 ? "bg-amber-400" : "bg-rose-500"
+                          }`}
+                        />
+                      </span>
+                      <span
+                        className={`text-[11px] font-extrabold tracking-wide whitespace-nowrap ${
+                          countdown === -1 ? "text-amber-200" : "text-white"
+                        }`}
+                      >
+                        {countdown === -1
+                          ? tr("非生效时段 · 待机中", "Off-Schedule · Paused")
+                          : tr("正在自动分析", "Auto Analyzing")}
+                      </span>
+                      {countdown !== null && countdown !== undefined && countdown >= 0 && (
+                        <>
+                          <span className="h-3 w-px bg-white/20" />
+                          <span className="font-mono text-[11px] font-extrabold text-cyan-300 tabular-nums whitespace-nowrap">
+                            {countdown}s
+                          </span>
+                        </>
+                      )}
+                    </div>
                   </div>
                 )}
 
@@ -2007,119 +2108,168 @@ export const RealtimeAnalysisPanel = React.forwardRef<RealtimeAnalysisPanelHandl
                   </p>
 
                   {(() => {
-                    const currentConfig = resolveRecordingConfig() || {
-                      videoEnabled: true,
-                      duration: 5,
-                      audioEnabled: false,
-                      imageCaptureEnabled: true,
-                      imageQuality: "HD",
-                      triggerInterval: 5,
-                      timeRange: { startTime: "00:00", endTime: "23:59" },
-                    };
+                    const currentConfig = resolveRecordingConfig();
+                    const withinSchedule = isWithinRecordingTimeRange(currentConfig.timeRange);
+                    const modalityIssue = evaluateModelModalityCompatibility({
+                      aiMode,
+                      modelName: selectedModelName,
+                      hasImage: currentConfig.imageCaptureEnabled,
+                      hasVideo: currentConfig.videoEnabled,
+                      hasAudio: currentConfig.audioEnabled,
+                      tr,
+                    });
                     return (
-                      <div className="rounded-2xl border border-slate-800 bg-slate-950/60 p-3.5 space-y-2.5 font-mono text-[11px]">
-                        <div className="flex items-center justify-between border-b border-slate-800/80 pb-2">
-                          <span className="text-slate-400 font-sans font-semibold">
-                            {tr("当前预设分析配置", "Current Preset Parameters")}
-                          </span>
-                          <span className="flex items-center gap-1.5 text-emerald-400 text-[10px] font-sans font-medium">
-                            <span className="h-1.5 w-1.5 rounded-full bg-emerald-500 animate-pulse" />
-                            {tr("就绪", "Ready")}
-                          </span>
-                        </div>
-                        <div className="grid grid-cols-2 gap-y-1.5 gap-x-3">
-                          <div className="flex justify-between gap-1">
-                            <span className="text-slate-500 font-sans">{tr("分析间隔:", "Interval:")}</span>
-                            <span className="text-slate-200 font-bold">{currentConfig.triggerInterval}s</span>
-                          </div>
-                          <div className="flex justify-between gap-1">
-                            <span className="text-slate-500 font-sans">{tr("画面质量:", "Quality:")}</span>
-                            <span className="text-slate-200 font-bold">{currentConfig.imageQuality || "HD"}</span>
-                          </div>
-                          <div className="flex justify-between gap-1 col-span-2">
-                            <span className="text-slate-500 font-sans">{tr("监测时段:", "Active Hours:")}</span>
-                            <span className="text-slate-200 font-bold">
-                              {currentConfig.timeRange?.startTime || "00:00"} - {currentConfig.timeRange?.endTime || "23:59"}
+                      <>
+                        <div className="rounded-2xl border border-slate-800 bg-slate-950/60 p-3.5 space-y-2.5 font-mono text-[11px]">
+                          <div className="flex items-center justify-between border-b border-slate-800/80 pb-2">
+                            <span className="text-slate-400 font-sans font-semibold">
+                              {tr("当前预设分析配置", "Current Preset Parameters")}
+                            </span>
+                            <span
+                              className={`flex items-center gap-1.5 text-[10px] font-sans font-medium ${
+                                modalityIssue
+                                  ? "text-rose-400"
+                                  : withinSchedule
+                                    ? "text-emerald-400"
+                                    : "text-amber-400"
+                              }`}
+                            >
+                              <span
+                                className={`h-1.5 w-1.5 rounded-full animate-pulse ${
+                                  modalityIssue
+                                    ? "bg-rose-500"
+                                    : withinSchedule
+                                      ? "bg-emerald-500"
+                                      : "bg-amber-500"
+                                }`}
+                              />
+                              {modalityIssue
+                                ? tr("需更换模型", "Switch Model")
+                                : withinSchedule
+                                  ? tr("就绪", "Ready")
+                                  : tr("当前非生效时段", "Off-Schedule")}
                             </span>
                           </div>
-                          <div className="flex justify-between gap-1 col-span-2">
-                            <span className="text-slate-500 font-sans">{tr("短视频抓拍:", "Video Clip:")}</span>
-                            <span className="text-slate-200 font-bold">
-                              {currentConfig.videoEnabled
-                                ? tr(`启用 (${currentConfig.duration}s)`, `Enabled (${currentConfig.duration}s)`)
-                                : tr("已禁用", "Disabled")}
-                            </span>
+                          <div className="grid grid-cols-2 gap-y-1.5 gap-x-3">
+                            <div className="flex justify-between gap-1">
+                              <span className="text-slate-500 font-sans">{tr("分析间隔:", "Interval:")}</span>
+                              <span className="text-slate-200 font-bold">{currentConfig.triggerInterval}s</span>
+                            </div>
+                            <div className="flex justify-between gap-1">
+                              <span className="text-slate-500 font-sans">{tr("画面质量:", "Quality:")}</span>
+                              <span className="text-slate-200 font-bold">{currentConfig.imageQuality || "HD"}</span>
+                            </div>
+                            <div className="flex justify-between gap-1 col-span-2">
+                              <span className="text-slate-500 font-sans">{tr("生效日期:", "Active Dates:")}</span>
+                              <span className="text-slate-200 font-bold">
+                                {currentConfig.timeRange.startDate} ~ {currentConfig.timeRange.endDate}
+                              </span>
+                            </div>
+                            <div className="flex justify-between gap-1 col-span-2">
+                              <span className="text-slate-500 font-sans">{tr("监测时段:", "Active Hours:")}</span>
+                              <span className="text-slate-200 font-bold">
+                                {currentConfig.timeRange.startTime || "00:00"} - {currentConfig.timeRange.endTime || "23:59"}
+                              </span>
+                            </div>
+                            <div className="flex justify-between gap-1 col-span-2">
+                              <span className="text-slate-500 font-sans">{tr("短视频抓拍:", "Video Clip:")}</span>
+                              <span className="text-slate-200 font-bold">
+                                {currentConfig.videoEnabled
+                                  ? tr(`启用 (${currentConfig.duration}s)`, `Enabled (${currentConfig.duration}s)`)
+                                  : tr("已禁用", "Disabled")}
+                              </span>
+                            </div>
+                            <div className="flex justify-between gap-1 col-span-2">
+                              <span className="text-slate-500 font-sans">{tr("音频录制:", "Audio Clip:")}</span>
+                              <span className="text-slate-200 font-bold">
+                                {currentConfig.audioEnabled
+                                  ? tr(`启用 (${currentConfig.duration}s)`, `Enabled (${currentConfig.duration}s)`)
+                                  : tr("已禁用", "Disabled")}
+                              </span>
+                            </div>
                           </div>
+                          {modalityIssue && (
+                            <div className="rounded-xl border border-rose-500/40 bg-rose-950/35 px-2.5 py-2 font-sans text-[11px] text-rose-200 leading-relaxed space-y-2">
+                              <div className="flex items-start gap-1.5">
+                                <AlertCircle className="h-3.5 w-3.5 shrink-0 mt-0.5 text-rose-400" />
+                                <span>{modalityIssue.message}</span>
+                              </div>
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  window.dispatchEvent(
+                                    new CustomEvent("request-switch-model", { detail: modalityIssue.recommendedModel }),
+                                  );
+                                }}
+                                className="w-full rounded-lg border border-blue-400/40 bg-blue-600/25 px-2.5 py-1.5 text-[11px] font-semibold text-blue-200 hover:bg-blue-600/40 transition-colors cursor-pointer"
+                              >
+                                {tr("一键切换为", "Switch to")} {modalityIssue.recommendedModel}
+                              </button>
+                            </div>
+                          )}
+                          {!modalityIssue && !withinSchedule && (
+                            <div className="rounded-xl border border-amber-500/30 bg-amber-950/30 px-2.5 py-2 font-sans text-[11px] text-amber-300 leading-relaxed">
+                              {tr(
+                                "当前时间不在设定的生效日期/时段内，开启后将处于待机状态直到进入生效时段，可点击下方按钮调整参数。",
+                                "Current time is outside the active schedule; auto-analysis will stay paused until it enters the active window. Adjust parameters below if needed.",
+                              )}
+                            </div>
+                          )}
                         </div>
-                      </div>
+
+                        <div className="flex flex-col gap-2">
+                          <div className="flex gap-2">
+                            <motion.button
+                              type="button"
+                              whileTap={{ scale: 0.96 }}
+                              onClick={() => setShowEnableConfirm(false)}
+                              className="flex-1 rounded-xl border border-slate-800 bg-slate-900 hover:bg-slate-800 py-2.5 text-xs font-bold text-slate-400 hover:text-slate-200 cursor-pointer"
+                              style={touchBtnStyle}
+                            >
+                              {tr("取消", "Cancel")}
+                            </motion.button>
+                            <motion.button
+                              type="button"
+                              disabled={!!modalityIssue}
+                              whileTap={modalityIssue ? undefined : { scale: 0.96 }}
+                              onClick={() => {
+                                if (modalityIssue) return;
+                                const abnormal = getPlaybackAbnormalReason();
+                                if (abnormal) {
+                                  setShowEnableConfirm(false);
+                                  showPlaybackWarning(abnormal.title, abnormal.message, abnormal.canReconnect);
+                                  return;
+                                }
+                                onSaveRecordingTask(currentConfig);
+                                setShowEnableConfirm(false);
+                              }}
+                              className={`flex-[1.5] rounded-xl py-2.5 text-xs font-bold shadow-md transition-colors ${
+                                modalityIssue
+                                  ? "bg-slate-800 text-slate-500 border border-slate-700 cursor-not-allowed shadow-none"
+                                  : "bg-blue-600 hover:bg-blue-500 text-white shadow-blue-500/20 cursor-pointer"
+                              }`}
+                              style={touchBtnStyle}
+                            >
+                              {tr("确定开启", "Start")}
+                            </motion.button>
+                          </div>
+                          <motion.button
+                            type="button"
+                            whileTap={{ scale: 0.96 }}
+                            onClick={() => {
+                              setShowEnableConfirm(false);
+                              setShowRecordingModal(true);
+                            }}
+                            className="w-full flex items-center justify-center gap-1.5 rounded-xl border border-blue-900/30 bg-blue-950/20 hover:bg-blue-900/30 py-2.5 text-xs font-bold text-blue-400 cursor-pointer"
+                            style={touchBtnStyle}
+                          >
+                            <SlidersHorizontal className="h-3.5 w-3.5" />
+                            {tr("配置自动任务参数", "Configure Auto Parameters")}
+                          </motion.button>
+                        </div>
+                      </>
                     );
                   })()}
-
-                  <div className="flex flex-col gap-2">
-                    <div className="flex gap-2">
-                      <motion.button
-                        type="button"
-                        whileTap={{ scale: 0.96 }}
-                        onClick={() => setShowEnableConfirm(false)}
-                        className="flex-1 rounded-xl border border-slate-800 bg-slate-900 hover:bg-slate-800 py-2.5 text-xs font-bold text-slate-400 hover:text-slate-200 cursor-pointer"
-                        style={touchBtnStyle}
-                      >
-                        {tr("取消", "Cancel")}
-                      </motion.button>
-                      <motion.button
-                        type="button"
-                        whileTap={{ scale: 0.96 }}
-                        onClick={() => {
-                          const abnormal = getPlaybackAbnormalReason();
-                          if (abnormal) {
-                            setShowEnableConfirm(false);
-                            showPlaybackWarning(abnormal.title, abnormal.message, abnormal.canReconnect);
-                            return;
-                          }
-                          const savedConfig = resolveRecordingConfig();
-                          if (savedConfig) {
-                            onSaveRecordingTask(savedConfig);
-                          } else {
-                            onSaveRecordingTask({
-                              videoEnabled: true,
-                              duration: 5,
-                              audioEnabled: false,
-                              audioBitrate: 128,
-                              imageCaptureEnabled: true,
-                              imageQuality: "HD",
-                              triggerInterval: 5,
-                              timeRange: {
-                                startDate: new Date().toISOString().split("T")[0],
-                                endDate: new Date(Date.now() + 7 * 24 * 60 * 60 * 1000).toISOString().split("T")[0],
-                                startTime: "00:00",
-                                endTime: "23:59",
-                              },
-                              storagePath: "",
-                              storageEnabled: false,
-                            });
-                          }
-                          setShowEnableConfirm(false);
-                        }}
-                        className="flex-[1.5] rounded-xl bg-blue-600 hover:bg-blue-500 py-2.5 text-xs font-bold text-white shadow-md shadow-blue-500/20 cursor-pointer"
-                        style={touchBtnStyle}
-                      >
-                        {tr("确定开启", "Start")}
-                      </motion.button>
-                    </div>
-                    <motion.button
-                      type="button"
-                      whileTap={{ scale: 0.96 }}
-                      onClick={() => {
-                        setShowEnableConfirm(false);
-                        setShowRecordingModal(true);
-                      }}
-                      className="w-full flex items-center justify-center gap-1.5 rounded-xl border border-blue-900/30 bg-blue-950/20 hover:bg-blue-900/30 py-2.5 text-xs font-bold text-blue-400 cursor-pointer"
-                      style={touchBtnStyle}
-                    >
-                      <SlidersHorizontal className="h-3.5 w-3.5" />
-                      {tr("配置自动任务参数", "Configure Auto Parameters")}
-                    </motion.button>
-                  </div>
                 </div>
               </motion.div>
             </div>
