@@ -1,6 +1,9 @@
 import { AnalysisHistoryItem } from "../types";
 
+// 快捷抽屉默认展示最近 10 条
 export const MAX_HISTORY_LENGTH = 10;
+// 完整历史归档库软上限（IndexedDB）
+export const MAX_ARCHIVE_LENGTH = 500;
 
 /**
  * 校验分析记录是否有效
@@ -10,7 +13,7 @@ export const isValidHistoryItem = (item: Partial<AnalysisHistoryItem>): item is 
     console.warn("History item is null or undefined");
     return false;
   }
-  
+
   // 必须包含的核心字段
   const hasCoreFields = !!(
     item.id &&
@@ -30,7 +33,7 @@ export const isValidHistoryItem = (item: Partial<AnalysisHistoryItem>): item is 
       templateName: !!item.templateName,
       mode: !!item.mode,
       trace: !!item.trace,
-      result: !!item.result
+      result: !!item.result,
     });
     return false;
   }
@@ -47,30 +50,23 @@ export const isValidHistoryItem = (item: Partial<AnalysisHistoryItem>): item is 
 };
 
 /**
- * 添加新的分析记录到列表，并维持 10 条限制 (FIFO)
+ * 添加新的分析记录到列表，支持自定义上限 (FIFO)
  */
 export const addToHistory = (
   currentHistory: AnalysisHistoryItem[],
-  newItem: AnalysisHistoryItem
+  newItem: AnalysisHistoryItem,
+  maxLength: number = MAX_ARCHIVE_LENGTH
 ): AnalysisHistoryItem[] => {
-  console.log("Attempting to add to history:", newItem.id);
-
-  // 数据有效性校验
   if (!isValidHistoryItem(newItem)) {
     console.error("Invalid analysis history item, skipping save.");
     return currentHistory;
   }
 
   // 避免重复添加 (通过 ID 校验)
-  if (currentHistory.some(item => item.id === newItem.id)) {
-    console.log("Item already exists in history, skipping:", newItem.id);
+  if (currentHistory.some((item) => item.id === newItem.id)) {
     return currentHistory;
   }
 
-  // 将新数据放入列表最前面
   const updatedHistory = [newItem, ...currentHistory];
-  console.log("Successfully added to history. New count:", Math.min(updatedHistory.length, MAX_HISTORY_LENGTH));
-
-  // 严格限制总数，超出时移除最早的数据 (末尾数据)
-  return updatedHistory.slice(0, MAX_HISTORY_LENGTH);
+  return updatedHistory.slice(0, maxLength);
 };

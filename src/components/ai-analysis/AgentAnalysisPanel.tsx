@@ -43,7 +43,34 @@ import {
   RecordingTask,
 } from "../../types";
 import { getStoredConfig } from "../../lib/configStore";
+import {
+  useI18n,
+  localizeTemplateName,
+  localizeRiskLevel,
+  getRiskLevelTier,
+  localizeSixSGradeLabel,
+  localizeResourceLabel,
+  localizeNodeName,
+  localizeNodeStatusLabel,
+  localizeNodeRole,
+  localizeRuleTag,
+  localizeNodeSummary,
+  AppLanguage,
+} from "../../lib/i18n";
+import { resolveQwenRequestConfig } from "../../lib/qwenConfig";
+import { useAdaptiveLayout } from "../../lib/useAdaptiveLayout";
+import { resolvePublicAssetUrl } from "../../lib/assetUrl";
+import { buildInitialDynamicSixSNodes, buildRoutedSixSNodes, extractSixSData, localizeSixSClauseText, localizeSixSClauseRef, SIX_S_GRADE_LEVELS } from "../../lib/sixSStandards";
 import { analyzeWithGemini } from "../../utils/geminiService";
+import {
+  RecordEnTranslation,
+  applyRecordEnTranslation,
+  getAllEnTranslations,
+  getMergedEnTranslationsSync,
+  needsFullRecordTranslation,
+  translateCardsBatchToEn,
+  translateFullRecordToEn,
+} from "../../utils/historyTranslation";
 
 type RealtimeStatus = "idle" | "connecting" | "ready" | "error";
 
@@ -70,7 +97,9 @@ interface AgentAnalysisPanelProps {
   countdown?: number | null;
   onSimulationComplete?: (result: AgentAnalysisResult, trace: AgentAnalysisTrace, dynamicThinkingLogs?: string[]) => void;
   history?: AnalysisHistoryItem[];
+  totalArchiveCount?: number;
   onRestoreHistory?: (item: AnalysisHistoryItem) => void;
+  onOpenFullArchive?: () => void;
   onReset?: () => void;
   aiMode?: "mock" | "local" | "gemini" | "qwen";
   hideHistoryButton?: boolean;
@@ -944,7 +973,7 @@ export const extractOrSynthesizeSteps = (
   return baseNodes.map((n) => n.summary || "分析节点执行完成。");
 };
 
-export const buildGeminiPrompt = (templateId: string): string => {
+export const buildGeminiPrompt = (templateId: string, lang: AppLanguage = "zh"): string => {
   try {
     const configs = getStoredConfig();
     const tmpl = configs.templates.find((t) => t.id === templateId);
@@ -982,25 +1011,63 @@ export const buildGeminiPrompt = (templateId: string): string => {
       });
     }
 
-    prompt += `\n【研判原则（必须严格遵守）】
-1. **实事求是原则**：必须完全基于用户提供的实际画面（或视频切片帧）、音频内容进行客观研判！画面/音频中真实出现什么就分析什么。如果画面是白墙、普通房间、未包含违规隐患的正常通道，请如实输出正常或未见异常，严禁凭空捏造未在画面中出现的木托盘、烟雾、人员未戴安全帽或设备损坏等虚假隐患！
-2. **步骤与结论一致性**：推演步骤必须与画面事实及最终结论完全吻合，不得前后矛盾。
-3. **全程中文思考与输出原则**：你的内部深度思考过程（Thinking/Reasoning）以及最终输出的全部内容都**必须严格全程使用简体中文**，严禁使用英文进行思考、分析或描述。
-
-【响应格式要求】
-请严格按照以下步骤进行分析：
-1. 首先**全程使用简体中文**进行内部深度思考和步骤研判（严禁输出英文思考过程）。
-2. **关键步骤**：在完成所有思考后，输出一个绝对唯一的分隔符：---
-3. **最终结论**：在分隔符 --- 之后，**只允许**输出一个合法的 JSON 对象。
-
-**严禁事项：**
-- 严禁输出嵌套的 JSON（如在 JSON 内部又开始一个新的 { ）。
-- 严禁包含 Markdown 代码块标签（如 \`\`\`json 或 \`\`\`）。
-- 严禁包含任何前缀（如 "Answer:"）或后缀。
-
-JSON 对象必须严格符合以下结构：
-{
-  "headline": "检测结论标题（如：通道巡检：未见异常遮挡与隐患，或 画面为白墙无巡检对象）",
+    const isSixSTemplate = templateId.startsWith("dezhou-6s-");
+    const jsonSchemaBlock =
+      lang === "en"
+        ? isSixSTemplate
+          ? `{
+  "headline": "Concise English verdict (e.g., Pass | Site meets 6S standards; or Fail | Scattered crates & idle pallet on floor)",
+  "riskLevel": "Low (Grade 1-3 Compliant) / Medium (Grade 4 Non-Compliant) / High (Grade 5 Safety Redline)",
+  "summary": "Result: Pass or Fail\\nViolation: None, or Violates 6S Checklist [Clause]\\nDetails: One concise English sentence describing the key finding",
+  "sixSBasis": ["Applicable 6S standard clause codes & titles in English, e.g., Set in Order-6: Designated Zone Placement (or empty array if none)"],
+  "sixSDisorderScore": 0-100 integer score (Grade 1: 0-20, Grade 2: 21-40, Grade 3: 41-58, Grade 4: 61-80, Grade 5: 81-100),
+  "sixSGrade": 1-5 integer,
+  "sixSGradeLabel": "Grade 1 · Clean & Compliant / Grade 2 · Minor Imperfection / Grade 3 · Mild Boundary / Grade 4 · Non-Compliant / Grade 5 · Severe / Safety Redline",
+  "sixSVerdict": "Pass or Fail (Fail if score >= 60, Pass if < 60)",
+  "sixSClause": "None, or Violates 6S Checklist [Category-Num: Item Name]",
+  "sixSIssueRecord": "One concise English sentence summarizing the site status or core non-compliance (no filler)",
+  "processSteps": [
+    "Stage 1 (6S Standards & Baseline Loading): concise English summary...",
+    "Stage 2 (Site Order & Visual Feature Check): concise English summary...",
+    "Stage 3 (5-Grade Quantitative Scoring & Verdict): concise English summary..."
+  ],
+  "matchedResources": ["Matched 6S clause tags in English"],
+  "recommendations": ["Concise English corrective or maintenance action"]
+}`
+          : `{
+  "headline": "Concise English inspection headline",
+  "riskLevel": "Low / Medium / High",
+  "summary": "Detailed English analysis summary based strictly on visual/audio evidence (supports \\n)",
+  "processSteps": [
+    "Stage 1 (Standard & Baseline Loading): concise English summary",
+    "Stage 2 (Feature Perception & Detection): concise English description of observed facts",
+    "Stage 3 (Multi-Agent Synthesis & Rating): concise English risk assessment"
+  ],
+  "matchedResources": ["Resource tag 1", "Resource tag 2"],
+  "recommendations": ["Actionable recommendation 1", "Actionable recommendation 2"]
+}`
+        : isSixSTemplate
+          ? `{
+  "headline": "极简结论（合格时如：合格｜现场符合6S标准；不合格时如：不合格｜墙面蜘蛛网需打扫）",
+  "riskLevel": "低（1-3级合格） / 中（4级明显不符合） / 高（5级安全红线）",
+  "summary": "检查结果：合格或不合格\\n不符合项：无不符合项，或 不符合《6S 检查清单》[条款]要求\\n问题记录：一句话精炼结论（严禁排除法废话）",
+  "sixSBasis": ["本次判定依据的6S标准条款编号与项目名（合格可填对应复核条款或空数组）"],
+  "sixSDisorderScore": 0到100之间的客观整数评分（1级0-20/2级21-40/3级41-58/4级61-80/5级81-100，严禁照抄示例数字）,
+  "sixSGrade": 1到5的整数,
+  "sixSGradeLabel": "1级·整洁规范 / 2级·轻微瑕疵 / 3级·轻度边界 / 4级·明显不符合 / 5级·严重安全红线",
+  "sixSVerdict": "合格 或 不合格（默认评分≥60为不合格，<60为合格）",
+  "sixSClause": "无不符合项，或 不符合《6S 检查清单》[类别-序号 项目名] 要求",
+  "sixSIssueRecord": "一句话精炼结论（合格说明主体整齐合规；不合格直述核心问题，绝不啰嗦）",
+  "processSteps": [
+    "阶段1（6S条款与对照基准加载）：...",
+    "阶段2（现场主体秩序与视觉特征核查）：...",
+    "阶段3（5级偏离度量化评分与阈值判定）：..."
+  ],
+  "matchedResources": ["命中的6S条款标签"],
+  "recommendations": ["简明整改或保持建议"]
+}`
+          : `{
+  "headline": "检测结论标题（简洁明了，直接写出合格/不合格与核心识别结论）",
   "riskLevel": "低 / 中 / 高",
   "summary": "详细分析摘要（基于画面真实事实，支持 \\n 换行）",
   "processSteps": [
@@ -1010,9 +1077,53 @@ JSON 对象必须严格符合以下结构：
   ],
   "matchedResources": ["资源标签 1", "资源标签 2"],
   "recommendations": ["处置建议 1", "处置建议 2"]
-}
+}`;
+
+    const isBaselineDiffTemplate = templateId === "dezhou-6s-baseline-diff";
+    const principleLine1 = isBaselineDiffTemplate
+      ? "1. **同点位基准图空间差分原则**：必须逐区对比【本点位 6S 合格基准图】与【待检现场实拍图】的真实空间变化。若与基准图格局一致（原净空区保持净空、物料靠墙定置码放），评 1–2 级（10%–35%）判【合格】；若相对基准图在原净空绿地/储物柜前/黄线旁新增占道大托盘、半空木托盘、多个落地胶框或安全红线，评 4–5 级（65%–90%）判【不合格】，并在结论中一句直述相对基准图的新增差异。"
+      : isSixSTemplate
+        ? "1. **真实工厂尺度与定置边界原则**：严格遵循上文 5 级量化梯度与真实五金厂尺度！物料**靠墙**成排上托盘整齐码放、前方空地与通道畅通、仅存 1 张零星纸片/膜头或绿地仅有单独 1 个小作业周转框的，如实评 1–3 级（<60%）判【合格】，严禁洁癖式误杀；若出现空地/黄线旁同时存在闲置半空木托盘 + 2个及以上落地胶框（含敞口杂物/散件）或非靠墙占道混堆、明显散落倒伏、成片沾灰黑蜘蛛网、成片垃圾/垃圾溢出或清晰安全红线，必须评 4–5 级（≥61%）判【不合格】。"
+        : "1. **实事求是与细节不遗漏原则**：必须完全基于用户提供的【待检现场实拍图】（或视频切片帧）、音频内容进行客观细致的视觉研判，严禁凭空捏造画面中不存在的物体或隐患。";
+
+    if (lang === "en") {
+      prompt += `\n【Evaluation Principles (Must Follow Strictly)】
+${principleLine1}
+2. **Consistency**: Reasoning steps must strictly match the visual facts and final verdict.
+3. **STRICT ENGLISH OUTPUT REQUIREMENT**: Although the domain standards above are written in Chinese, the user interface is currently in ENGLISH. You MUST conduct ALL internal thinking/reasoning AND write ALL final JSON string values strictly in clear, concise, professional English. Do NOT output Chinese characters in any field!
+
+【Response Format】
+Follow these steps strictly:
+1. First perform your internal thinking/reasoning strictly in English.
+2. **CRITICAL**: After finishing reasoning, output the exact separator line: ---
+3. **Final Output**: After ---, output ONLY a single valid JSON object (no markdown fences like \`\`\`json, no prefix/suffix, no nested JSON).
+
+The JSON object must strictly match this schema:
+${jsonSchemaBlock}
+
+Note: The system parses the JSON after --- and maps processSteps to the execution nodes.`;
+    } else {
+      prompt += `\n【研判原则（必须严格遵守）】
+${principleLine1}
+2. **步骤与结论一致性**：推演步骤必须与画面事实及最终结论完全吻合，不得前后矛盾。
+3. **全程中文思考与输出原则**：你的内部深度思考过程（Thinking/Reasoning）以及最终输出的全部内容都**必须严格全程使用简体中文**，严禁使用英文进行思考、分析或描述。
+
+【响应格式要求】
+请严格按照以下步骤进行分析：
+1. 首先**全程使用简体中文**进行内部深度思考和步骤研判（严禁输出英文思考过程）。
+2. **关键步骤**：在完成所有思考后，输出一个绝对唯一的分隔符：---
+3. **最终结论**：在分隔符 --- 之后，**只允许**输出一个合法 JSON 对象。
+
+**严禁事项：**
+- 严禁输出嵌套的 JSON（如在 JSON 内部又开始一个新的 { ）。
+- 严禁包含 Markdown 代码块标签（如 \`\`\`json 或 \`\`\`）。
+- 严禁包含任何前缀（如 "Answer:"）或后缀。
+
+JSON 对象必须严格符合以下结构：
+${jsonSchemaBlock}
 
 注意：系统将提取 --- 之后的 JSON 块并自动将 processSteps 映射到现场推演节点展示。`;
+    }
 
     return prompt;
   } catch (error) {
@@ -1045,7 +1156,9 @@ export const AgentAnalysisPanel = React.forwardRef<AgentAnalysisPanelHandle, Age
     countdown,
     onSimulationComplete,
     history = [],
+    totalArchiveCount,
     onRestoreHistory,
+    onOpenFullArchive,
     onReset,
     aiMode = "mock",
     hideHistoryButton = false,
@@ -1054,6 +1167,8 @@ export const AgentAnalysisPanel = React.forwardRef<AgentAnalysisPanelHandle, Age
   },
   ref
 ) => {
+  const { lang, tr } = useI18n();
+  const { isDesktopLayout } = useAdaptiveLayout();
   // 分离 offline 和 realtime 的内部独立状态域
   const [offlineState, setOfflineState] = useState({
     isAnalyzing: false,
@@ -1372,13 +1487,141 @@ export const AgentAnalysisPanel = React.forwardRef<AgentAnalysisPanelHandle, Age
     }
   }, [audios, isCapturing, isRestoring]);
 
-  const trace = externalTrace || internalTrace;
+  const rawTrace = externalTrace || internalTrace;
+  const rawResult = externalResult || internalResult;
+
+  const [enTranslations, setEnTranslations] = useState<Record<string, RecordEnTranslation>>(() =>
+    getMergedEnTranslationsSync()
+  );
+
+  // 加载静态 84 条预翻译与本地缓存（英文模式下生效）
+  useEffect(() => {
+    if (lang !== "en") return;
+    let cancelled = false;
+    getAllEnTranslations().then((merged) => {
+      if (!cancelled) setEnTranslations(merged);
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [lang, history.length, rawTrace?.id]);
+
+  // 英文模式下若打开抽屉，自动批量翻译抽屉内历史标题
+  useEffect(() => {
+    if (lang !== "en" || !showHistoryDropdown || history.length === 0) return;
+    let cancelled = false;
+    translateCardsBatchToEn(history, (updated) => {
+      if (!cancelled) setEnTranslations(updated);
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [lang, showHistoryDropdown, history]);
+
+  // 查找当前展示结果对应的历史记录 ID（用于复用同一份翻译缓存）
+  const activeHistoryMatch = useMemo(() => {
+    if (!rawTrace?.id) return null;
+    return history.find((h) => h.id === rawTrace.id || h.trace?.id === rawTrace.id) || null;
+  }, [history, rawTrace?.id]);
+
+  const activeTranslationKey = activeHistoryMatch?.id || rawTrace?.id || null;
+
+  // 若英文模式下当前右侧面板展示的是旧中文结果（例如切语言前生成的或从历史恢复的），自动按需翻译并缓存
+  useEffect(() => {
+    if (lang !== "en" || internalIsAnalyzing || externalIsAnalyzing || !showFinalResult) return;
+    if (!activeTranslationKey || (!rawResult && !dynamicResultText)) return;
+    const syntheticItem: AnalysisHistoryItem = activeHistoryMatch || {
+      id: activeTranslationKey,
+      timestamp: Date.now(),
+      templateId: selectedTemplate.id,
+      templateName: selectedTemplate.name,
+      mode: activeTab,
+      captures: [],
+      videos: [],
+      audios: [],
+      trace: rawTrace,
+      result: rawResult,
+      thinkingLogs: dynamicThinkingLogs,
+      thinkingStep,
+      markdownResult: dynamicResultText || undefined,
+    };
+    if (!needsFullRecordTranslation(syntheticItem, enTranslations)) return;
+    let cancelled = false;
+    translateFullRecordToEn(syntheticItem).then((entry) => {
+      if (!cancelled && entry) {
+        setEnTranslations(getMergedEnTranslationsSync());
+      }
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [
+    lang,
+    internalIsAnalyzing,
+    externalIsAnalyzing,
+    showFinalResult,
+    activeTranslationKey,
+    activeHistoryMatch,
+    rawTrace,
+    rawResult,
+    dynamicThinkingLogs,
+    dynamicResultText,
+    thinkingStep,
+    selectedTemplate.id,
+    selectedTemplate.name,
+    activeTab,
+    enTranslations,
+  ]);
+
+  const activeEnOverlay = lang === "en" && activeTranslationKey ? enTranslations[activeTranslationKey] : undefined;
+
+  const trace = useMemo(() => {
+    if (!rawTrace || !activeEnOverlay?.nodeSummaries) return rawTrace;
+    return {
+      ...rawTrace,
+      nodes: rawTrace.nodes.map((node) => ({
+        ...node,
+        summary: activeEnOverlay.nodeSummaries?.[node.id] || node.summary,
+      })),
+    };
+  }, [rawTrace, activeEnOverlay]);
 
   // 每次开启新一轮分析或切换 trace 时重置节点手动展开状态
   useEffect(() => {
     setExpandedNodeIds({});
   }, [trace?.id]);
-  const result = externalResult || internalResult;
+
+  const result = useMemo(() => {
+    if (!rawResult || !activeEnOverlay) return rawResult;
+    const translated = applyRecordEnTranslation(
+      {
+        id: activeTranslationKey || "",
+        timestamp: 0,
+        templateId: selectedTemplate.id,
+        templateName: selectedTemplate.name,
+        mode: activeTab,
+        captures: [],
+        videos: [],
+        audios: [],
+        trace: null,
+        result: rawResult,
+        thinkingLogs: [],
+        thinkingStep: 0,
+      },
+      activeEnOverlay
+    );
+    return translated.result;
+  }, [rawResult, activeEnOverlay, activeTranslationKey, selectedTemplate.id, selectedTemplate.name, activeTab]);
+
+  const displayThinkingLogs =
+    lang === "en" && activeEnOverlay?.thinkingLogs && activeEnOverlay.thinkingLogs.length > 0
+      ? activeEnOverlay.thinkingLogs
+      : dynamicThinkingLogs;
+
+  const displayDynamicResultText =
+    lang === "en" && activeEnOverlay?.markdownResult
+      ? activeEnOverlay.markdownResult
+      : dynamicResultText;
   const isHistoryRestored = !!(trace?.id && restoredTraceId && trace.id === restoredTraceId);
   const actualShouldTypeResult = shouldTypeResult && !isHistoryRestored;
 
@@ -1543,6 +1786,7 @@ export const AgentAnalysisPanel = React.forwardRef<AgentAnalysisPanelHandle, Age
   const [selectedModelName, setSelectedModelName] = useState<string>(
     () => localStorage.getItem("selected_qwen_model") || localStorage.getItem("ai_model_name") || "qwen4-max"
   );
+  const [sixSThreshold, setSixSThreshold] = useState<number>(60);
 
   useEffect(() => {
     const syncModel = (e?: Event) => {
@@ -1593,7 +1837,10 @@ export const AgentAnalysisPanel = React.forwardRef<AgentAnalysisPanelHandle, Age
     if (isPureText) {
       return {
         severity: hasDocument ? "warning" : "error",
-        message: `当前模型 ${selectedModelName} 为纯文本模型，不支持图片/视频/音频分析${hasDocument ? "，仅支持文档核验" : ""}。`,
+        message: tr(
+          `当前模型 ${selectedModelName} 为纯文本模型，不支持图片/视频/音频分析${hasDocument ? "，仅支持文档核验" : ""}。`,
+          `Current model ${selectedModelName} is text-only and does not support image/video/audio${hasDocument ? " (documents only)" : ""}.`
+        ),
         recommendedModel: hasAudio ? "qwen3.8-omni-flash" : "qwen4-max",
       };
     }
@@ -1602,13 +1849,19 @@ export const AgentAnalysisPanel = React.forwardRef<AgentAnalysisPanelHandle, Age
       if (!hasImage && !hasVideo && !hasDocument) {
         return {
           severity: "error",
-          message: `当前模型 ${selectedModelName} 不支持音频分析，无法直接启动研判。`,
+          message: tr(
+            `当前模型 ${selectedModelName} 不支持音频分析，无法直接启动研判。`,
+            `Current model ${selectedModelName} does not support audio analysis.`
+          ),
           recommendedModel: "qwen3.8-omni-flash",
         };
       }
       return {
         severity: "warning",
-        message: `当前模型 ${selectedModelName} 不支持音频分析，音频素材将被自动忽略（仅分析图片/视频）。`,
+        message: tr(
+          `当前模型 ${selectedModelName} 不支持音频分析，音频素材将被自动忽略（仅分析图片/视频）。`,
+          `Current model ${selectedModelName} does not support audio; audio assets will be skipped (images/videos only).`
+        ),
         recommendedModel: "qwen3.8-omni-flash",
       };
     }
@@ -1616,13 +1869,16 @@ export const AgentAnalysisPanel = React.forwardRef<AgentAnalysisPanelHandle, Age
     if (modelLower === "qwen-omni-turbo" && modalityCount > 1) {
       return {
         severity: "warning",
-        message: `当前模型 ${selectedModelName} 单次仅支持单一模态，混传时仅分析优先素材（视频 > 图片 > 音频）。`,
+        message: tr(
+          `当前模型 ${selectedModelName} 单次仅支持单一模态，混传时仅分析优先素材（视频 > 图片 > 音频）。`,
+          `Current model ${selectedModelName} only supports one modality per request (priority: Video > Image > Audio).`
+        ),
         recommendedModel: "qwen3.8-omni-flash",
       };
     }
 
     return null;
-  }, [aiMode, activeTab, offlineAssets, captures.length, videos.length, audios.length, selectedModelName]);
+  }, [aiMode, activeTab, offlineAssets, captures.length, videos.length, audios.length, selectedModelName, tr]);
 
   const isStartBlocked = modalityWarning?.severity === "error";
 
@@ -1726,13 +1982,13 @@ export const AgentAnalysisPanel = React.forwardRef<AgentAnalysisPanelHandle, Age
       if (selectedTemplate.id === "audio-diagnosis") visionMode = "反光衣检测";
       // formData.append("vision_mode", '');
 
-      formData.append("language", "中文");
+      formData.append("language", lang === "en" ? "English" : "中文");
       formData.append("session_id", sessionIdRef.current);
       formData.append("task_name", selectedTemplate.name);
       formData.append("task_type", "custom");
 
       // 生成丰富的 Prompt，包含模板、智能体、技能和样本信息
-      const richPrompt = buildGeminiPrompt(selectedTemplate.id);
+      const richPrompt = buildGeminiPrompt(selectedTemplate.id, lang);
       formData.append("custom_prompt", richPrompt || selectedTemplate.description);
 
       // 处理文件上传 (支持实时与离线模式)
@@ -2127,7 +2383,7 @@ export const AgentAnalysisPanel = React.forwardRef<AgentAnalysisPanelHandle, Age
         });
       }
 
-      const fullPrompt = buildGeminiPrompt(selectedTemplate.id);
+      const fullPrompt = buildGeminiPrompt(selectedTemplate.id, lang);
 
       let apiFinished = false;
       let simulationFinished = false;
@@ -2269,7 +2525,9 @@ export const AgentAnalysisPanel = React.forwardRef<AgentAnalysisPanelHandle, Age
         mimeType: mimeType || "image/jpeg",
         scenarioId: selectedTemplate.id,
         scenarioName: selectedTemplate.name,
-        customPrompt: fullPrompt,
+        customPrompt: lang === "en"
+          ? `${fullPrompt}\n\n[Language Requirement] Please respond in clear, professional English for all descriptive text fields.`
+          : fullPrompt,
         model: activeModel,
       })
         .then((data) => {
@@ -2370,13 +2628,17 @@ export const AgentAnalysisPanel = React.forwardRef<AgentAnalysisPanelHandle, Age
       }
 
       const scenario = getScenarioForTemplate(selectedTemplate.id, selectedTemplate);
+      const isDynamicSixSSingle = selectedTemplate.id.startsWith("dezhou-6s-");
+      const runningScenarioNodes: AgentNodeCall[] = isDynamicSixSSingle
+        ? buildInitialDynamicSixSNodes(scenario.nodes)
+        : scenario.nodes.map((n) => ({ ...n, status: "waiting" as const, summary: "" }));
       const initialTrace: AgentAnalysisTrace = {
         id: "qwen-" + Date.now(),
         mode: targetMode,
         templateId: selectedTemplate.id,
         templateName: selectedTemplate.name,
         startedAt: new Date().toISOString(),
-        nodes: scenario.nodes.map((n) => ({ ...n, status: "waiting", summary: "" })),
+        nodes: runningScenarioNodes,
       };
 
       updateInternalState({
@@ -2393,10 +2655,10 @@ export const AgentAnalysisPanel = React.forwardRef<AgentAnalysisPanelHandle, Age
       setIsThoughtExpanded(true);
       resetConclusionTyping(true);
 
-      const richPrompt = buildGeminiPrompt(selectedTemplate.id);
-      // 彻底移除所有可能的空格和无效字符，API Key 应当是连续的
-      const rawApiKey = localStorage.getItem("qwen_api_key") || "sk-ws-H.EDYRHDL.Se7K.MEUCIQD6kcSRZe-h1F43m7lJMhaDw8LL_LGg1pxIOXQwvyLdYwIgAz6HRcYN3qHW31nwX-wUdi961QejFMdXgzaZjqbsHWs";
-      const apiKey = rawApiKey.trim();
+      const richPrompt = buildGeminiPrompt(selectedTemplate.id, lang);
+      const customQwenKey = localStorage.getItem("qwen_api_key");
+      const qwenConfig = resolveQwenRequestConfig(customQwenKey);
+      const apiKey = qwenConfig.apiKey;
 
       // 动态读取当前选中的推理大模型（默认 qwen4-max）
       const selectedModel = localStorage.getItem("selected_qwen_model") || "qwen4-max";
@@ -2408,7 +2670,7 @@ export const AgentAnalysisPanel = React.forwardRef<AgentAnalysisPanelHandle, Age
         (selectedModel.toLowerCase().startsWith("qwen") && !selectedModel.includes(":"));
       const isOllama = !isQwenCloud;
 
-      let baseUrl = "https://dashscope.aliyuncs.com/compatible-mode/v1/chat/completions";
+      let baseUrl = qwenConfig.endpoint;
       let requestHeaders: Record<string, string> = {
         "Content-Type": "application/json",
       };
@@ -2418,20 +2680,116 @@ export const AgentAnalysisPanel = React.forwardRef<AgentAnalysisPanelHandle, Age
         baseUrl = storedOllamaBase.endsWith("/chat/completions") ? storedOllamaBase : `${storedOllamaBase}/chat/completions`;
         requestHeaders["Authorization"] = "Bearer ollama";
       } else {
-        const storedBase = localStorage.getItem("ai_base_url");
-        if (storedBase && storedBase.includes("aliyuncs.com")) {
-          baseUrl = storedBase.endsWith("/chat/completions") ? storedBase : `${storedBase}/chat/completions`;
-        } else if (apiKey.startsWith("sk-ws-")) {
-          baseUrl = "https://ws-t4w9zybkwmpgja5b.cn-beijing.maas.aliyuncs.com/compatible-mode/v1/chat/completions";
-          requestHeaders["X-DashScope-WorkSpace"] = "ws-t4w9zybkwmpgja5b";
+        if (!apiKey) {
+          throw new Error("未配置通义千问 API Key，请检查 .env.local 或右上角密钥设置。");
+        }
+        baseUrl = qwenConfig.endpoint;
+        if (qwenConfig.workspaceId) {
+          requestHeaders["X-DashScope-WorkSpace"] = qwenConfig.workspaceId;
         }
         requestHeaders["Authorization"] = `Bearer ${apiKey}`;
       }
 
-      // 构造 content 数组（支持多模态及多文件并发）
+      // 读取当前模版的 Agent 与样本库配置（用于传递 temperature 与 Few-shot 图文参考样本）
+      const activeConfigs = getStoredConfig();
+      const activeTmplCfg = activeConfigs.templates.find((t) => t.id === selectedTemplate.id);
+      const activeAgentCfg = activeTmplCfg
+        ? activeConfigs.agents.find((a) => a.id === activeTmplCfg.agentId)
+        : undefined;
+      const activeSampleLib = activeTmplCfg?.sampleLibraryId
+        ? activeConfigs.samples.find((s) => s.id === activeTmplCfg.sampleLibraryId)
+        : undefined;
+
+      // 构造 content 数组（支持多模态、图文 Few-shot 样本对照及多文件并发）
+      const enOutputDirective = lang === "en"
+        ? "\n\n[STRICT ENGLISH OUTPUT MANDATE] The user interface is in ENGLISH. Conduct ALL thinking/reasoning and write ALL JSON field values strictly in natural, concise English. Do NOT output Chinese characters."
+        : "";
       const contentPayload: any[] = [
-        { type: "text", text: richPrompt || selectedTemplate.description }
+        { type: "text", text: `${richPrompt || selectedTemplate.description}${enOutputDirective}` }
       ];
+
+      // 图文 Few-shot 样本对照：若当前模版关联的样本库包含本地/Base64图片样本，且模型支持多图输入（非单模态 turbo），自动随请求附带参考图以对齐客户视觉口径
+      // 特例：若当前为「6S 点位基准差分比对」模版且用户一次上传了 ≥2 张图片，则直接采用用户上传的第 1 张图作为自定义基准图、第 2 张图作为待检图，不再叠加内置基准库干扰
+      const isBaselineDiffMode = selectedTemplate.id === "dezhou-6s-baseline-diff";
+      const uploadedImageCount = mediaItems.filter((m) => m.type === "image").length;
+      const isCustomTwoImageBaselineDiff = isBaselineDiffMode && uploadedImageCount >= 2;
+      const canAttachFewShotImages =
+        !isOmniModel &&
+        !isCustomTwoImageBaselineDiff &&
+        activeTmplCfg?.sampleLoadRule !== "none" &&
+        activeSampleLib &&
+        Array.isArray(activeSampleLib.samples) &&
+        uploadedImageCount > 0;
+
+      if (canAttachFewShotImages && activeSampleLib) {
+        let candidateSamples = activeSampleLib.samples.filter(
+          (s) => s.type === "image" && typeof s.data === "string" && s.data.trim().length > 0 && !s.data.startsWith("https://images.unsplash.com")
+        );
+        if (activeTmplCfg?.sampleLoadRule === "top-3") {
+          candidateSamples = candidateSamples.slice(0, 3);
+        } else if (activeTmplCfg?.sampleLoadRule === "random-1" && candidateSamples.length > 0) {
+          candidateSamples = [candidateSamples[0]];
+        } else {
+          candidateSamples = candidateSamples.slice(0, 5);
+        }
+
+        const loadedFewShot: { name: string; description: string; dataUrl: string }[] = [];
+        for (const s of candidateSamples) {
+          try {
+            const rawUrl = s.data!.trim();
+            let sampleDataUrl = "";
+            if (rawUrl.startsWith("data:")) {
+              sampleDataUrl = rawUrl;
+            } else {
+              const resolvedUrl = resolvePublicAssetUrl(rawUrl);
+              const res = await fetch(resolvedUrl);
+              if (res.ok) {
+                const blob = await res.blob();
+                if (blob.type.startsWith("image/")) {
+                  sampleDataUrl = await new Promise<string>((resolve, reject) => {
+                    const reader = new FileReader();
+                    reader.onloadend = () => resolve(reader.result as string);
+                    reader.onerror = reject;
+                    reader.readAsDataURL(blob);
+                  });
+                }
+              }
+            }
+            if (sampleDataUrl) {
+              loadedFewShot.push({ name: s.name, description: s.description, dataUrl: sampleDataUrl });
+            }
+          } catch (e) {
+            console.warn("[callQwenAiApi] 加载 Few-shot 参考样本图失败，已忽略:", s.name, e);
+          }
+        }
+
+        if (loadedFewShot.length > 0) {
+          contentPayload.push({
+            type: "text",
+            text: isBaselineDiffMode
+              ? `【以下是 ${loadedFewShot.length} 张已建档车间点位 6S 合格基准图（Baseline）——请先自动识别下方待检图与哪张点位基准图属于同一车间机位，再逐区做空间差分比对】`
+              : `【以下是 ${loadedFewShot.length} 张客户现场标准对照参考样本（仅用于校准视觉特征定义与标准话术，严禁把参考样本中的问题照搬到未出现该问题的待检图中）】`
+          });
+          loadedFewShot.forEach((fsItem, i) => {
+            contentPayload.push({
+              type: "text",
+              text: isBaselineDiffMode
+                ? `点位基准图 ${i + 1}【${fsItem.name}】：${fsItem.description}`
+                : `参考样本 ${i + 1}【${fsItem.name}】：${fsItem.description}`
+            });
+            contentPayload.push({
+              type: "image_url",
+              image_url: { url: fsItem.dataUrl }
+            });
+          });
+          contentPayload.push({
+            type: "text",
+            text: isBaselineDiffMode
+              ? "【以下是本次待检现场实拍图 — 请对照上方匹配到的同点位合格基准图，逐区比对空间新增/越界/散乱差异并输出最终 JSON 结论】"
+              : "【以下是本次待检现场实拍图 — 请仅针对下方待检图中的真实画面逐项核查并输出最终 JSON 结论】"
+          });
+        }
+      }
 
       // 针对 Omni 全模态模型的模态兼容分流：
       // 1. qwen3.5-omni-plus (新一代旗舰全模态): 支持跨模态联合混传（允许 1 个视频 + 1 张图片 + 1 个音频）
@@ -2482,6 +2840,16 @@ export const AgentAnalysisPanel = React.forwardRef<AgentAnalysisPanelHandle, Age
         }
 
         if (item.type === "image") {
+          if (isCustomTwoImageBaselineDiff) {
+            const imgIndex = itemsToProcess.slice(0, itemsToProcess.indexOf(item)).filter((m) => m.type === "image").length;
+            contentPayload.push({
+              type: "text",
+              text:
+                imgIndex === 0
+                  ? "【图片 1：用户上传的本点位 6S 合格基准图（Baseline）】"
+                  : `【图片 ${imgIndex + 1}：本次待检现场实拍图 — 请与上方基准图逐区做空间差分比对并输出最终 JSON 结论】`
+            });
+          }
           contentPayload.push({ type: "image_url", image_url: { url: base64Data || item.url } });
         } else if (item.type === "video") {
           console.log("[callQwenAiApi] 正在解析视频输入素材...", item.url?.slice(0, 60));
@@ -2605,17 +2973,41 @@ export const AgentAnalysisPanel = React.forwardRef<AgentAnalysisPanelHandle, Age
       if (hasMedia) {
         contentPayload.unshift({
           type: "text",
-          text: "本次分析提供了现场图像、视频时序切片或声音等多模态素材，请结合所有视听特征进行全方位深度结构化研判。注意：你的内部深度思考过程与最终输出均必须全程使用简体中文，禁止使用英文思考。"
+          text:
+            lang === "en"
+              ? "Multimodal site assets (images, video frames, or audio) are provided. Conduct an objective, structured inspection based strictly on observed evidence. IMPORTANT: Write ALL internal thinking/reasoning AND ALL final JSON output values strictly in clear, concise English (do NOT use Chinese)."
+              : "本次分析提供了现场图像、视频时序切片或声音等多模态素材，请结合所有视听特征进行全方位深度结构化研判。注意：你的内部深度思考过程与最终输出均必须全程使用简体中文，禁止使用英文思考。"
         });
       } else if (supportsThinking) {
-        contentPayload.unshift({ type: "text", text: "思考输出的文字不要超过100字，思考过程控制在5秒以内，且必须全程使用简体中文思考。" });
+        contentPayload.unshift({
+          type: "text",
+          text:
+            lang === "en"
+              ? "Keep thinking concise (under 100 words, within 5 seconds), and write ALL reasoning and output strictly in English."
+              : "思考输出的文字不要超过100字，思考过程控制在5秒以内，且必须全程使用简体中文思考。"
+        });
       }
 
-      // Prepare messages（注入 system 角色，强制深度思考与最终输出均全程使用简体中文）
+      if (lang === "en") {
+        contentPayload.push({
+          type: "text",
+          text: "[FINAL REMINDER] Write ALL thinking/reasoning and ALL JSON string values strictly in English. Do NOT output Chinese characters."
+        });
+      }
+
+      // Prepare messages（注入 system 角色；对 6S 模版同步注入专属 Agent 系统设定以保证尺度一致）
+      const systemRoleContent =
+        lang === "en"
+          ? selectedTemplate.id.startsWith("dezhou-6s-") && activeAgentCfg?.systemInstruction
+            ? `${activeAgentCfg.systemInstruction}\n\n[STRICT LANGUAGE OVERRIDE] The platform is currently in ENGLISH mode. Regardless of the Chinese reference guidelines above, you MUST perform ALL internal thinking/reasoning AND write ALL final JSON output values strictly in clear, professional English. Do NOT output Chinese.`
+            : "You are a professional industrial inspection and multimodal vision analysis expert. You MUST perform ALL internal thinking/reasoning AND write ALL final output strictly in clear, professional English. Do NOT output Chinese."
+          : selectedTemplate.id.startsWith("dezhou-6s-") && activeAgentCfg?.systemInstruction
+            ? `${activeAgentCfg.systemInstruction}\n无论是否开启深度思考（Thinking/Reasoning），你的全部内部思考推理过程以及最终输出内容都必须严格全程使用简体中文，严禁使用英文进行思考或描述。`
+            : "你是一名专业的中文工业巡检与多模态视觉分析专家。无论是否开启深度思考（Thinking/Reasoning），你的全部内部思考推理过程以及最终输出内容都必须严格全程使用简体中文，严禁使用英文进行思考或描述。";
       const messages = [
         {
           role: "system",
-          content: "你是一名专业的中文工业巡检与多模态视觉分析专家。无论是否开启深度思考（Thinking/Reasoning），你的全部内部思考推理过程以及最终输出内容都必须严格全程使用简体中文，严禁使用英文进行思考或描述。"
+          content: systemRoleContent
         },
         {
           role: "user",
@@ -2630,6 +3022,7 @@ export const AgentAnalysisPanel = React.forwardRef<AgentAnalysisPanelHandle, Age
       const requestBody: any = {
         model: targetModel,
         messages,
+        temperature: typeof activeAgentCfg?.temperature === "number" ? activeAgentCfg.temperature : 0.1,
         stream: true,
         stream_options: {
           include_usage: true
@@ -2638,13 +3031,13 @@ export const AgentAnalysisPanel = React.forwardRef<AgentAnalysisPanelHandle, Age
 
       // 关键适配：
       // 1. 全模态模型（如 qwen3.5-omni-plus, qwen-omni-turbo）设置 modalities: ["text"] 以便返回文本研判；
-      // 2. 云端千问推理模型默认限制 thinking_budget = 256（约 3~5 秒内完成思考，兼顾速度与准确率），若接口不支持该参数则自动降级重试
+      // 2. 云端千问推理模型放宽 thinking_budget = 1024，避免细粒度视觉检查（如蜘蛛网、灰暗出口灯、胶框杂物）思考被提前截断
       let hasThinkingBudget = false;
       if (isOmniModel) {
         requestBody.modalities = ["text"];
       } else if (!isOllama) {
         requestBody.enable_thinking = true;
-        requestBody.thinking_budget = 256;
+        requestBody.thinking_budget = 1024;
         hasThinkingBudget = true;
       }
 
@@ -2731,20 +3124,22 @@ export const AgentAnalysisPanel = React.forwardRef<AgentAnalysisPanelHandle, Age
 
         let currentIndex = 0;
         const executeNextNode = () => {
-          if (currentIndex >= scenario.nodes.length) {
+          if (currentIndex >= runningScenarioNodes.length) {
             simulationFinished = true;
-            finalTraceData = {
-              id: initialTrace.id,
-              mode: initialTrace.mode,
-              templateId: initialTrace.templateId,
-              templateName: initialTrace.templateName,
-              startedAt: initialTrace.startedAt,
-              nodes: scenario.nodes.map((n, idx) => ({
-                ...n,
-                status: "completed" as const,
-                summary: (activeSteps && activeSteps[idx]) || n.summary || "分析节点执行完成。"
-              })),
-            };
+            if (!finalTraceData) {
+              finalTraceData = {
+                id: initialTrace.id,
+                mode: initialTrace.mode,
+                templateId: initialTrace.templateId,
+                templateName: initialTrace.templateName,
+                startedAt: initialTrace.startedAt,
+                nodes: runningScenarioNodes.map((n, idx) => ({
+                  ...n,
+                  status: "completed" as const,
+                  summary: (activeSteps && activeSteps[idx]) || n.summary || "分析节点执行完成。"
+                })),
+              };
+            }
             checkAndFinalize();
             return;
           }
@@ -2754,20 +3149,24 @@ export const AgentAnalysisPanel = React.forwardRef<AgentAnalysisPanelHandle, Age
 
           updateInternalTrace((prev) => {
             if (!prev) return null;
+            if (isDynamicSixSSingle && apiFinished) return prev;
             const newNodes = [...prev.nodes];
-            newNodes[nodeToExecuteIndex] = { ...newNodes[nodeToExecuteIndex], status: "running" };
+            if (newNodes[nodeToExecuteIndex]) {
+              newNodes[nodeToExecuteIndex] = { ...newNodes[nodeToExecuteIndex], status: "running" };
+            }
             return { ...prev, nodes: newNodes };
           }, targetMode);
 
           const timer = setTimeout(() => {
             updateInternalTrace((prev) => {
               if (!prev) return null;
+              if (isDynamicSixSSingle && apiFinished) return prev;
               const newNodes = [...prev.nodes];
-              const nodeData = scenario.nodes[nodeToExecuteIndex];
+              const nodeData = runningScenarioNodes[nodeToExecuteIndex];
               const currentStepSummary = (activeSteps && activeSteps[nodeToExecuteIndex])
                 || (nodeData ? nodeData.summary : "分析节点执行完成。");
 
-              if (nodeData) {
+              if (nodeData && newNodes[nodeToExecuteIndex]) {
                 newNodes[nodeToExecuteIndex] = {
                   ...newNodes[nodeToExecuteIndex],
                   status: "completed",
@@ -2778,10 +3177,10 @@ export const AgentAnalysisPanel = React.forwardRef<AgentAnalysisPanelHandle, Age
             }, targetMode);
 
             currentIndex++;
-            const nextTimer = setTimeout(executeNextNode, 1500);
+            const nextTimer = setTimeout(executeNextNode, isDynamicSixSSingle ? 800 : 1500);
             if (targetMode === "offline") setOfflineTimer(nextTimer);
             else setRealtimeTimer(nextTimer);
-          }, 2000);
+          }, isDynamicSixSSingle ? 1000 : 2000);
 
           if (targetMode === "offline") setOfflineTimer(timer);
           else setRealtimeTimer(timer);
@@ -2883,6 +3282,9 @@ export const AgentAnalysisPanel = React.forwardRef<AgentAnalysisPanelHandle, Age
           riskLevel: parsed.riskLevel || "低",
           matchedResources: parsed.matchedResources || [],
           recommendations: parsed.recommendations || [],
+          ...(selectedTemplate.id.startsWith("dezhou-6s-")
+            ? { sixSData: extractSixSData(parsed, selectedTemplate.id) }
+            : {}),
         };
       } else {
         // Fallback to plain text
@@ -2895,24 +3297,39 @@ export const AgentAnalysisPanel = React.forwardRef<AgentAnalysisPanelHandle, Age
         };
       }
 
-      // 核心机制：将真实/自洽步骤全面覆盖回填到当前正在展示的 nodes 与 finalTraceData
-      updateInternalTrace((prev) => {
-        if (!prev) return null;
-        const newNodes = prev.nodes.map((node, idx) => ({
-          ...node,
-          summary: steps[idx] || steps[steps.length - 1] || node.summary
-        }));
-        return { ...prev, nodes: newNodes };
-      }, targetMode);
-
-      if (finalTraceData) {
+      // 核心机制：
+      // 1. 对「6S 综合检查（单模版）」按实际命中的场景条款动态收束为本次仅需调用的 1~2 个核心规则算子；
+      // 2. 其他所有模版保持原有全部节点不变
+      if (isDynamicSixSSingle) {
+        const routedNodes = buildRoutedSixSNodes(finalResultData.sixSData, steps, scenario.nodes);
         finalTraceData = {
-          ...finalTraceData,
-          nodes: finalTraceData.nodes.map((node, idx) => ({
+          id: initialTrace.id,
+          mode: initialTrace.mode,
+          templateId: initialTrace.templateId,
+          templateName: initialTrace.templateName,
+          startedAt: initialTrace.startedAt,
+          nodes: routedNodes,
+        };
+        updateInternalTrace(finalTraceData, targetMode);
+      } else {
+        updateInternalTrace((prev) => {
+          if (!prev) return null;
+          const newNodes = prev.nodes.map((node, idx) => ({
             ...node,
             summary: steps[idx] || steps[steps.length - 1] || node.summary
-          }))
-        };
+          }));
+          return { ...prev, nodes: newNodes };
+        }, targetMode);
+
+        if (finalTraceData) {
+          finalTraceData = {
+            ...finalTraceData,
+            nodes: finalTraceData.nodes.map((node, idx) => ({
+              ...node,
+              summary: steps[idx] || steps[steps.length - 1] || node.summary
+            }))
+          };
+        }
       }
 
       apiFinished = true;
@@ -3072,7 +3489,11 @@ export const AgentAnalysisPanel = React.forwardRef<AgentAnalysisPanelHandle, Age
       className={`relative flex h-full flex-col overflow-hidden rounded-2xl border border-slate-800 bg-[#111827] shadow-lg agent-panel-${activeTab}`}
     >
       {/* 头部总览区域 */}
-      <div className="relative border-b border-slate-800/60 px-3 py-2.5 shrink-0">
+      <div
+        className={`relative border-b border-slate-800/60 shrink-0 ${
+          isDesktopLayout ? "px-5 py-4" : "px-3 py-2.5"
+        }`}
+      >
         {/* 隐藏的本地拍照 / 相册上传输入 */}
         {onAddLocalImage && (
           <>
@@ -3100,29 +3521,48 @@ export const AgentAnalysisPanel = React.forwardRef<AgentAnalysisPanelHandle, Age
             />
           </>
         )}
-        <div className="flex items-center justify-between gap-2 min-h-[32px]">
-          <div className="flex items-center gap-2 min-w-0 flex-1">
-            <div className="h-7 w-7 rounded-lg bg-blue-500/10 border border-blue-500/25 flex items-center justify-center shrink-0">
-              <Bot className="h-3.5 w-3.5 text-blue-400" />
-            </div>
-            <h3
-              title={selectedTemplate.name}
-              className="text-xs font-bold text-slate-100 truncate"
+        <div
+          className={`flex items-center justify-between ${
+            isDesktopLayout ? "gap-3 min-h-[42px]" : "gap-2 min-h-[32px]"
+          }`}
+        >
+          <div className={`flex items-center min-w-0 flex-1 ${isDesktopLayout ? "gap-3" : "gap-2"}`}>
+            <div
+              className={`bg-blue-500/10 border border-blue-500/25 flex items-center justify-center shrink-0 ${
+                isDesktopLayout ? "h-10 w-10 rounded-xl shadow-sm shadow-blue-500/10" : "h-7 w-7 rounded-lg"
+              }`}
             >
-              {selectedTemplate.name}
-            </h3>
+              <Bot className={isDesktopLayout ? "h-5 w-5 text-blue-400" : "h-3.5 w-3.5 text-blue-400"} />
+            </div>
+            <div className="min-w-0 flex-1">
+              {isDesktopLayout && (
+                <div className="text-[10px] font-bold uppercase tracking-wider text-blue-400/80 leading-tight mb-0.5 truncate">
+                  {tr("AI 智能分析中枢", "AI Analysis Hub")}
+                </div>
+              )}
+              <h3
+                title={localizeTemplateName(lang, selectedTemplate.id, selectedTemplate.name)}
+                className={`font-bold text-slate-100 truncate ${
+                  isDesktopLayout ? "text-[15px] leading-snug" : "text-xs"
+                }`}
+              >
+                {localizeTemplateName(lang, selectedTemplate.id, selectedTemplate.name)}
+              </h3>
+            </div>
           </div>
 
-          <div className="flex items-center gap-1.5 shrink-0">
+          <div className={`flex items-center shrink-0 ${isDesktopLayout ? "gap-2" : "gap-1.5"}`}>
             {/* 自动分析倒计时展示 */}
             {activeRecordingTask && countdown !== null && (
-              <div className={`flex items-center gap-1.5 h-8 rounded-lg border px-2.5 backdrop-blur-md ${countdown === -1
+              <div className={`flex items-center gap-1.5 border backdrop-blur-md ${
+                isDesktopLayout ? "h-9 rounded-xl px-3" : "h-8 rounded-lg px-2.5"
+              } ${countdown === -1
                 ? "border-amber-900/40 bg-amber-950/30 text-amber-400"
                 : "border-blue-900/40 bg-blue-950/30 text-blue-400"
                 }`}>
-                <Zap className={`h-3 w-3 shrink-0 ${countdown === -1 ? "fill-amber-500 text-amber-500 animate-pulse" : "fill-blue-500 text-blue-500 animate-pulse"}`} />
+                <Zap className={`${isDesktopLayout ? "h-3.5 w-3.5" : "h-3 w-3"} shrink-0 ${countdown === -1 ? "fill-amber-500 text-amber-500 animate-pulse" : "fill-blue-500 text-blue-500 animate-pulse"}`} />
                 <span className="font-mono text-xs font-bold tabular-nums whitespace-nowrap">
-                  {countdown === -1 ? "非生效时段" : formatCountdown(countdown)}
+                  {countdown === -1 ? tr("非生效时段", "Off-Schedule") : formatCountdown(countdown)}
                 </span>
               </div>
             )}
@@ -3141,17 +3581,21 @@ export const AgentAnalysisPanel = React.forwardRef<AgentAnalysisPanelHandle, Age
                         startSimulation(true);
                       }
                     }}
-                    className={`h-6 flex items-center gap-1 rounded-md border px-2 text-[10px] font-semibold tracking-wide text-white transition-all active:scale-95 shrink-0 ${canRun && !isStartBlocked
+                    className={`flex items-center border font-semibold tracking-wide text-white transition-all active:scale-95 shrink-0 ${
+                      isDesktopLayout
+                        ? "h-8 gap-1.5 rounded-lg px-3 text-xs"
+                        : "h-6 gap-1 rounded-md px-2 text-[10px]"
+                    } ${canRun && !isStartBlocked
                       ? "bg-blue-600 hover:bg-blue-500 border-blue-500/50 shadow-sm shadow-blue-500/20 cursor-pointer"
                       : "bg-slate-700/50 text-white/30 cursor-not-allowed border-slate-700"
                       }`}
                   >
-                    <Zap className={`h-2.5 w-2.5 shrink-0 ${canRun && !isStartBlocked ? "fill-current" : ""}`} />
-                    {hasError ? "重新分析" : "启动分析"}
+                    <Zap className={`${isDesktopLayout ? "h-3.5 w-3.5" : "h-2.5 w-2.5"} shrink-0 ${canRun && !isStartBlocked ? "fill-current" : ""}`} />
+                    {hasError ? tr("重新分析", "Re-Analyze") : tr("启动分析", "Run Analysis")}
                   </button>
                 )}
                 {!isAnalyzing && (result || dynamicResultText) && !hasError && !activeRecordingTask && (
-                  <div className="grid grid-cols-2 gap-1.5 shrink-0">
+                  <div className={`grid grid-cols-2 shrink-0 ${isDesktopLayout ? "gap-2" : "gap-1.5"}`}>
                     <button
                       type="button"
                       disabled={!canRun || isStartBlocked}
@@ -3163,14 +3607,18 @@ export const AgentAnalysisPanel = React.forwardRef<AgentAnalysisPanelHandle, Age
                           startSimulation(true);
                         }
                       }}
-                      className={`h-6 w-full whitespace-nowrap flex items-center justify-center gap-1 rounded-md border px-2 text-[10px] font-semibold tracking-wide text-white transition-all active:scale-95 ${canRun && !isStartBlocked
+                      className={`w-full whitespace-nowrap flex items-center justify-center border font-semibold tracking-wide text-white transition-all active:scale-95 ${
+                        isDesktopLayout
+                          ? "h-8 gap-1.5 rounded-lg px-3 text-xs"
+                          : "h-6 gap-1 rounded-md px-2 text-[10px]"
+                      } ${canRun && !isStartBlocked
                         ? "bg-blue-600 hover:bg-blue-500 border-blue-500/50 shadow-sm shadow-blue-500/20 cursor-pointer"
                         : "bg-slate-700/50 text-white/30 cursor-not-allowed border-slate-700"
                         }`}
-                      title="直接再次触发分析"
+                      title={tr("直接再次触发分析", "Run analysis again")}
                     >
-                      <Zap className={`h-2.5 w-2.5 shrink-0 ${canRun && !isStartBlocked ? "fill-current" : ""}`} />
-                      重新分析
+                      <Zap className={`${isDesktopLayout ? "h-3.5 w-3.5" : "h-2.5 w-2.5"} shrink-0 ${canRun && !isStartBlocked ? "fill-current" : ""}`} />
+                      {tr("重新分析", "Re-Run")}
                     </button>
                     <button
                       id="btn-reset-form"
@@ -3183,11 +3631,15 @@ export const AgentAnalysisPanel = React.forwardRef<AgentAnalysisPanelHandle, Age
                           onStopRecordingTask();
                         }
                       }}
-                      className="h-6 w-full whitespace-nowrap px-2 bg-slate-700/85 hover:bg-rose-600 text-slate-100 hover:text-white border border-slate-500/60 hover:border-rose-400/70 rounded-md text-[10px] font-semibold tracking-wide transition-all flex items-center justify-center gap-1 cursor-pointer active:scale-95 shadow-sm"
-                      title="清空并重置所有操作区域"
+                      className={`w-full whitespace-nowrap bg-slate-700/85 hover:bg-rose-600 text-slate-100 hover:text-white border border-slate-500/60 hover:border-rose-400/70 font-semibold tracking-wide transition-all flex items-center justify-center cursor-pointer active:scale-95 shadow-sm ${
+                        isDesktopLayout
+                          ? "h-8 gap-1.5 rounded-lg px-3 text-xs"
+                          : "h-6 gap-1 rounded-md px-2 text-[10px]"
+                      }`}
+                      title={tr("清空并重置所有操作区域", "Clear and reset workspace")}
                     >
-                      <RotateCcw className="h-2.5 w-2.5 shrink-0" />
-                      重置
+                      <RotateCcw className={`${isDesktopLayout ? "h-3.5 w-3.5" : "h-2.5 w-2.5"} shrink-0`} />
+                      {tr("重置", "Reset")}
                     </button>
                   </div>
                 )}
@@ -3201,16 +3653,18 @@ export const AgentAnalysisPanel = React.forwardRef<AgentAnalysisPanelHandle, Age
                   type="button"
                   disabled={!!activeRecordingTask || internalIsAnalyzing || externalIsAnalyzing}
                   onClick={() => setShowHistoryDropdown(!showHistoryDropdown)}
-                  className={`flex h-8 w-8 items-center justify-center rounded-lg border transition-all ${!!activeRecordingTask || internalIsAnalyzing || externalIsAnalyzing
+                  className={`flex items-center justify-center border transition-all ${
+                    isDesktopLayout ? "h-9 w-9 rounded-xl" : "h-8 w-8 rounded-lg"
+                  } ${!!activeRecordingTask || internalIsAnalyzing || externalIsAnalyzing
                     ? "cursor-not-allowed border-slate-800 bg-slate-900/50 text-slate-600 opacity-50"
                     : `cursor-pointer active:scale-95 ${showHistoryDropdown
                       ? "border-blue-500/50 bg-blue-500/10 text-blue-400 shadow-[0_0_10px_rgba(59,130,246,0.2)]"
                       : "border-slate-800/80 bg-slate-950/70 text-slate-300 hover:bg-slate-800 hover:text-white"
                     }`
                     }`}
-                  title={!!activeRecordingTask || internalIsAnalyzing || externalIsAnalyzing ? "分析进行中，无法查看历史" : "查看分析历史记录"}
+                  title={!!activeRecordingTask || internalIsAnalyzing || externalIsAnalyzing ? tr("分析进行中，无法查看历史", "Analysis running; cannot view history") : tr("查看分析历史记录", "View analysis history")}
                 >
-                  <History className="h-3.5 w-3.5" />
+                  <History className={isDesktopLayout ? "h-4 w-4" : "h-3.5 w-3.5"} />
                 </button>
               </div>
             )}
@@ -3312,7 +3766,7 @@ export const AgentAnalysisPanel = React.forwardRef<AgentAnalysisPanelHandle, Age
                         onRemoveCapture?.(cap.id);
                       }}
                       className="absolute right-1 top-1 z-10 rounded-md bg-slate-950/80 border border-slate-700/80 p-1 text-slate-200 backdrop-blur-sm shadow-md transition-all hover:bg-red-600 hover:border-red-500 hover:text-white active:scale-90 cursor-pointer"
-                      title="删除图片"
+                      title={tr("删除图片", "Delete image")}
                     >
                       <Trash2 className="h-3 w-3" />
                     </button>
@@ -3358,7 +3812,7 @@ export const AgentAnalysisPanel = React.forwardRef<AgentAnalysisPanelHandle, Age
                         onRemoveVideo?.(vid.id);
                       }}
                       className="absolute right-1 top-1 z-10 rounded-md bg-slate-950/80 border border-slate-700/80 p-1 text-slate-200 backdrop-blur-sm shadow-md transition-all hover:bg-red-600 hover:border-red-500 hover:text-white active:scale-90 cursor-pointer"
-                      title="删除视频"
+                      title={tr("删除视频", "Delete video")}
                     >
                       <Trash2 className="h-3 w-3" />
                     </button>
@@ -3404,7 +3858,7 @@ export const AgentAnalysisPanel = React.forwardRef<AgentAnalysisPanelHandle, Age
                         onRemoveAudio?.(aud.id);
                       }}
                       className="absolute right-1 top-1 z-10 rounded-md bg-slate-950/80 border border-slate-700/80 p-1 text-slate-200 backdrop-blur-sm shadow-md transition-all hover:bg-red-600 hover:border-red-500 hover:text-white active:scale-90 cursor-pointer"
-                      title="删除音频"
+                      title={tr("删除音频", "Delete audio")}
                     >
                       <Trash2 className="h-3 w-3" />
                     </button>
@@ -3442,11 +3896,11 @@ export const AgentAnalysisPanel = React.forwardRef<AgentAnalysisPanelHandle, Age
                       ? "border-blue-400 bg-blue-950/30 text-blue-300"
                       : "border-slate-700/80 bg-slate-950/45 text-slate-400 hover:border-blue-500/60 hover:bg-blue-950/15 hover:text-blue-300"
                     }`}
-                  title="点击选择直接拍照或上传照片"
+                  title={tr("点击选择直接拍照或上传照片", "Take a photo or upload images")}
                 >
                   <Camera className="h-4 w-4 text-blue-400 shrink-0" />
                   <span className={hasManualAssets ? "text-[10px] font-bold leading-none" : "text-xs font-semibold tracking-wide"}>
-                    {hasManualAssets ? "拍照/传图" : "拍照或上传照片"}
+                    {hasManualAssets ? tr("拍照/传图", "Photo/Upload") : tr("拍照或上传照片", "Take or Upload Photo")}
                   </span>
                 </button>
 
@@ -3469,7 +3923,7 @@ export const AgentAnalysisPanel = React.forwardRef<AgentAnalysisPanelHandle, Age
                         className="w-full flex items-center gap-2 rounded-lg px-2.5 py-2 text-xs font-semibold text-slate-200 hover:bg-blue-600/20 hover:text-blue-300 transition-colors cursor-pointer"
                       >
                         <Camera className="h-3.5 w-3.5 text-blue-400 shrink-0" />
-                        <span>直接拍照</span>
+                        <span>{tr("直接拍照", "Take Photo")}</span>
                       </button>
                       <button
                         type="button"
@@ -3480,7 +3934,7 @@ export const AgentAnalysisPanel = React.forwardRef<AgentAnalysisPanelHandle, Age
                         className="w-full flex items-center gap-2 rounded-lg px-2.5 py-2 text-xs font-semibold text-slate-200 hover:bg-slate-800 hover:text-white transition-colors cursor-pointer"
                       >
                         <Upload className="h-3.5 w-3.5 text-emerald-400 shrink-0" />
-                        <span>上传照片</span>
+                        <span>{tr("上传照片", "Upload Photo")}</span>
                       </button>
                     </motion.div>
                   )}
@@ -3515,7 +3969,7 @@ export const AgentAnalysisPanel = React.forwardRef<AgentAnalysisPanelHandle, Age
                 }}
                 className="shrink-0 rounded-lg border border-blue-400/40 bg-blue-600/25 px-2 py-1 text-[10px] font-semibold text-blue-200 hover:bg-blue-600/40 transition-colors cursor-pointer whitespace-nowrap"
               >
-                切换 {modalityWarning.recommendedModel}
+                {tr("切换", "Switch to")} {modalityWarning.recommendedModel}
               </button>
             )}
           </div>
@@ -3611,8 +4065,8 @@ export const AgentAnalysisPanel = React.forwardRef<AgentAnalysisPanelHandle, Age
                     <Mic className="h-10 w-10 text-cyan-400" />
                   </div>
                   <div>
-                    <h3 className="text-lg font-bold text-slate-100">音频素材播放</h3>
-                    <p className="text-xs text-slate-500 mt-1">已捕获的现场实时音频流</p>
+                    <h3 className="text-lg font-bold text-slate-100">{tr("音频素材播放", "Audio Asset Playback")}</h3>
+                    <p className="text-xs text-slate-500 mt-1">{tr("已捕获的现场实时音频流", "Captured live site audio stream")}</p>
                   </div>
                 </div>
 
@@ -3630,7 +4084,7 @@ export const AgentAnalysisPanel = React.forwardRef<AgentAnalysisPanelHandle, Age
                     onClick={() => setShowAudioModal(null)}
                     className="rounded-full bg-slate-800 px-6 py-2 text-sm font-bold text-slate-100 hover:bg-slate-700 transition-colors"
                   >
-                    关闭预览
+                    {tr("关闭预览", "Close")}
                   </button>
                 </div>
               </motion.div>
@@ -3648,10 +4102,10 @@ export const AgentAnalysisPanel = React.forwardRef<AgentAnalysisPanelHandle, Age
             </div>
             <div className="text-center">
               <div className="text-sm font-bold text-slate-100">
-                {isCapturing ? "正在采集素材" : "正在初始化 Agent 节点"}
+                {isCapturing ? tr("正在采集素材", "Capturing Assets") : tr("正在初始化 Agent 节点", "Initializing Agent Nodes")}
               </div>
               <div className="mt-1 text-[10px] text-slate-500 max-w-[200px] mx-auto">
-                {isCapturing ? "系统正在截取实时画面并录制音频/视频..." : "正在分配算力资源并加载知识库..."}
+                {isCapturing ? tr("系统正在截取实时画面并录制音频/视频...", "Capturing live frames and recording media...") : tr("正在分配算力资源并加载知识库...", "Allocating compute resources and loading knowledge base...")}
               </div>
             </div>
           </div>
@@ -3664,7 +4118,7 @@ export const AgentAnalysisPanel = React.forwardRef<AgentAnalysisPanelHandle, Age
               <AlertTriangle className="h-6 w-6" />
             </div>
             <div className="text-center">
-              <div className="text-sm font-bold text-red-400">分析执行失败</div>
+              <div className="text-sm font-bold text-red-400">{tr("分析执行失败", "Analysis Failed")}</div>
               <div className="mt-1 text-[10px] text-slate-500 max-w-[280px] mx-auto whitespace-pre-wrap break-all font-mono">
                 {errorMessage}
               </div>
@@ -3686,7 +4140,7 @@ export const AgentAnalysisPanel = React.forwardRef<AgentAnalysisPanelHandle, Age
                   }`}
               >
                 <Zap className={`h-4 w-4 ${canRun ? "fill-current" : ""}`} />
-                重新分析
+                {tr("重新分析", "Retry Analysis")}
               </button>
               <button
                 type="button"
@@ -3701,7 +4155,7 @@ export const AgentAnalysisPanel = React.forwardRef<AgentAnalysisPanelHandle, Age
                 className="px-3 py-1.5 bg-slate-800 hover:bg-red-950/50 text-slate-300 hover:text-red-400 border border-slate-700 hover:border-red-900/60 rounded-lg text-[11px] font-bold transition-all flex items-center justify-center gap-1.5 cursor-pointer shadow-md shrink-0"
               >
                 <RotateCcw className="h-4 w-4" />
-                重置区域
+                {tr("重置区域", "Reset Area")}
               </button>
             </div>
           </div>
@@ -3756,20 +4210,30 @@ export const AgentAnalysisPanel = React.forwardRef<AgentAnalysisPanelHandle, Age
               </span>
             </div>
             <div className="relative z-10 text-sm font-bold tracking-wider text-slate-100">
-              {canRun ? "多模态研判引擎已就绪" : "智能研判引擎待命中"}
+              {canRun ? tr("多模态研判引擎已就绪", "Multimodal Analysis Engine Ready") : tr("智能研判引擎待命中", "AI Analysis Engine Standby")}
             </div>
             {!canRun && (
               <div className="relative z-10 mt-2 text-[11px] text-slate-400 text-center">
                 {activeTab === "realtime" ? (
-                  <>
-                    请通过左侧视频的{" "}
-                    <span className="text-blue-400 font-medium">抓拍</span> /{" "}
-                    <span className="text-emerald-400 font-medium">录屏</span> /{" "}
-                    <span className="text-amber-400 font-medium">录音</span>{" "}
-                    添加素材
-                  </>
+                  lang === "en" ? (
+                    <>
+                      Add assets via{" "}
+                      <span className="text-blue-400 font-medium">Snapshot</span> /{" "}
+                      <span className="text-emerald-400 font-medium">Video</span> /{" "}
+                      <span className="text-amber-400 font-medium">Audio</span>{" "}
+                      on the left stream
+                    </>
+                  ) : (
+                    <>
+                      请通过左侧视频的{" "}
+                      <span className="text-blue-400 font-medium">抓拍</span> /{" "}
+                      <span className="text-emerald-400 font-medium">录屏</span> /{" "}
+                      <span className="text-amber-400 font-medium">录音</span>{" "}
+                      添加素材
+                    </>
+                  )
                 ) : (
-                  "请先在左侧上传或采集分析素材"
+                  tr("请先在左侧上传或采集分析素材", "Please upload or capture assets on the left first")
                 )}
               </div>
             )}
@@ -3798,7 +4262,7 @@ export const AgentAnalysisPanel = React.forwardRef<AgentAnalysisPanelHandle, Age
                       )}
                     </div>
                     <span className="text-xs font-bold text-slate-200">
-                      {isThinking ? "深度思考中..." : "已完成深度思考"}
+                      {isThinking ? tr("深度思考中...", "Deep Reasoning...") : tr("已完成深度思考", "Reasoning Completed")}
                     </span>
                   </div>
                   <div className="flex items-center gap-2">
@@ -3822,8 +4286,8 @@ export const AgentAnalysisPanel = React.forwardRef<AgentAnalysisPanelHandle, Age
                     >
                       <div className="px-4 pb-4 pt-2 border-t border-slate-800/40 text-[11px] leading-relaxed font-mono">
                         {(() => {
-                          const matchedItem = history.find(h => h.id === trace?.id);
-                          const logs = dynamicThinkingLogs.length > 0 ? dynamicThinkingLogs : ((matchedItem && matchedItem.thinkingLogs) || getThinkingLogsForTemplate(selectedTemplate.id));
+                          const matchedItem = history.find(h => h.id === trace?.id || h.trace?.id === trace?.id);
+                          const logs = displayThinkingLogs.length > 0 ? displayThinkingLogs : ((matchedItem && matchedItem.thinkingLogs) || getThinkingLogsForTemplate(selectedTemplate.id));
 
                           // 过滤/清洗无用或未渲染的各种标签，让排版清爽
                           const cleanText = (text: string) => {
@@ -3858,7 +4322,7 @@ export const AgentAnalysisPanel = React.forwardRef<AgentAnalysisPanelHandle, Age
                                       <span className="animate-ping absolute inline-flex h-full w-full rounded-full bg-blue-400 opacity-75"></span>
                                       <span className="relative inline-flex rounded-full h-1.5 w-1.5 bg-blue-500"></span>
                                     </span>
-                                    <span>AI 正在进一步推演并生成研判思路...</span>
+                                    <span>{tr("AI 正在进一步推演并生成研判思路...", "AI is reasoning and synthesizing insights...")}</span>
                                   </div>
                                 )}
                               </div>
@@ -3963,7 +4427,7 @@ export const AgentAnalysisPanel = React.forwardRef<AgentAnalysisPanelHandle, Age
                             )}
                           </span>
                           <span className="text-xs font-bold text-slate-100 truncate">
-                            {node.nodeName}
+                            {localizeNodeName(lang, node.nodeName)}
                           </span>
                         </div>
 
@@ -3977,10 +4441,10 @@ export const AgentAnalysisPanel = React.forwardRef<AgentAnalysisPanelHandle, Age
                               }`}
                           >
                             {node.status === "running"
-                              ? "执行中..."
+                              ? tr("执行中...", "Running...")
                               : node.status === "completed"
-                                ? "已完成"
-                                : "待执行"}
+                                ? localizeNodeStatusLabel(lang, node.statusLabel)
+                                : tr("待执行", "Pending")}
                           </span>
                           <ChevronDown
                             className={`h-3.5 w-3.5 text-slate-500 transition-transform duration-200 ${isExpanded ? "rotate-180" : ""
@@ -4002,12 +4466,12 @@ export const AgentAnalysisPanel = React.forwardRef<AgentAnalysisPanelHandle, Age
                               <div className="flex flex-wrap items-center justify-between gap-1.5">
                                 <div className="flex items-center gap-1 text-[10px] font-medium text-blue-400/80">
                                   <Search className="h-3 w-3 shrink-0" />
-                                  <span>角色：{node.role}</span>
+                                  <span>{tr("角色：", "Role: ")}{localizeNodeRole(lang, node.role)}</span>
                                 </div>
                                 <span
                                   className={`rounded-md border px-2 py-0.5 text-[9px] font-bold tracking-wider uppercase truncate max-w-[200px] ${resourceColorMap[node.resourceType]}`}
                                 >
-                                  {node.resourceName}
+                                  {localizeResourceLabel(lang, node.resourceName)}
                                 </span>
                               </div>
                               <div className="text-[11px] leading-relaxed text-slate-300">
@@ -4016,12 +4480,43 @@ export const AgentAnalysisPanel = React.forwardRef<AgentAnalysisPanelHandle, Age
                                     <span className="h-1 w-1 animate-bounce rounded-full bg-amber-400" />
                                     <span className="h-1 w-1 animate-bounce rounded-full bg-amber-400 [animation-delay:0.2s]" />
                                     <span className="h-1 w-1 animate-bounce rounded-full bg-amber-400 [animation-delay:0.4s]" />
-                                    <span className="ml-1 italic text-amber-400/80">正在调取知识库并生成分析摘要...</span>
+                                    <span className="ml-1 italic text-amber-400/80">{tr("正在调取知识库并生成分析摘要...", "Querying knowledge base & generating summary...")}</span>
                                   </div>
                                 ) : node.status === "completed" ? (
-                                  <TypewriterText text={node.summary} speed={15} skip={true} />
+                                  node.matchedRuleItems && node.matchedRuleItems.length > 0 ? (
+                                    <div className="space-y-2 pt-0.5">
+                                      {node.matchedRuleTags && node.matchedRuleTags.length > 0 && (
+                                        <div className="flex flex-wrap items-center gap-1.5">
+                                          <span className="text-[10px] text-slate-400">{tr("匹配维度：", "Matched Tags:")}</span>
+                                          {node.matchedRuleTags.map((tag, tIdx) => (
+                                            <span
+                                              key={tIdx}
+                                              className="rounded-md border border-amber-500/30 bg-amber-500/10 px-1.5 py-0.5 text-[10px] font-medium text-amber-300"
+                                            >
+                                              {localizeRuleTag(lang, tag)}
+                                            </span>
+                                          ))}
+                                        </div>
+                                      )}
+                                      <ul className="space-y-1.5">
+                                        {node.matchedRuleItems.map((ruleItem, rIdx) => (
+                                          <li
+                                            key={rIdx}
+                                            className="flex items-start gap-1.5 rounded-lg border border-slate-800/80 bg-slate-900/60 px-2.5 py-1.5 text-[11px] leading-relaxed text-slate-200"
+                                          >
+                                            <span className="mt-0.5 shrink-0 font-mono text-[10px] font-bold text-amber-400">
+                                              {rIdx + 1}.
+                                            </span>
+                                            <span>{localizeSixSClauseText(ruleItem, lang)}</span>
+                                          </li>
+                                        ))}
+                                      </ul>
+                                    </div>
+                                  ) : (
+                                    <TypewriterText text={localizeNodeSummary(lang, node.summary)} speed={15} skip={true} />
+                                  )
                                 ) : (
-                                  <span className="italic text-slate-600">等待节点激活...</span>
+                                  <span className="italic text-slate-600">{tr("等待节点激活...", "Waiting for node activation...")}</span>
                                 )}
                               </div>
                             </div>
@@ -4039,8 +4534,8 @@ export const AgentAnalysisPanel = React.forwardRef<AgentAnalysisPanelHandle, Age
                 <span className="h-3.5 w-3.5 shrink-0 rounded-full border-[1.5px] border-slate-700 border-t-blue-400/80 animate-spin" />
                 <span className="font-medium tracking-wide">
                   {internalIsWaitingForApi
-                    ? "正在汇聚节点结果并生成研判结论..."
-                    : "AI 引擎协同推理中..."}
+                    ? tr("正在汇聚节点结果并生成研判结论...", "Aggregating node results & generating conclusion...")
+                    : tr("AI 引擎协同推理中...", "AI engine reasoning in progress...")}
                 </span>
               </div>
             )}
@@ -4053,142 +4548,306 @@ export const AgentAnalysisPanel = React.forwardRef<AgentAnalysisPanelHandle, Age
                       <div className="flex h-8 w-8 items-center justify-center rounded-lg bg-blue-600 text-white">
                         <Lightbulb className="h-5 w-5" />
                       </div>
-                      <h4 className="text-sm font-bold text-slate-100">分析结论</h4>
+                      <h4 className="text-sm font-bold text-slate-100">{tr("分析结论", "Analysis Conclusion")}</h4>
                     </div>
                     {(result?.riskLevel || dynamicResultText) && (
-                      <div className={`flex items-center gap-1.5 rounded-full px-3 py-1 text-[10px] font-bold ${result?.riskLevel === "高" ? "bg-red-500/20 text-red-400 border border-red-500/30" :
-                        result?.riskLevel === "中" ? "bg-amber-500/20 text-amber-400 border border-amber-500/30" :
+                      <div className={`flex items-center gap-1.5 rounded-full px-3 py-1 text-[10px] font-bold ${getRiskLevelTier(result?.riskLevel) === "high" ? "bg-red-500/20 text-red-400 border border-red-500/30" :
+                        getRiskLevelTier(result?.riskLevel) === "medium" ? "bg-amber-500/20 text-amber-400 border border-amber-500/30" :
                           "bg-emerald-500/20 text-emerald-400 border border-emerald-500/30"
                         }`}>
                         <AlertTriangle className="h-3.5 w-3.5" />
-                        风险等级：{result?.riskLevel || "自动分析"}
+                        {tr("风险等级：", "Risk Level: ")}{result?.riskLevel ? localizeRiskLevel(lang, result.riskLevel) : tr("自动分析", "Auto")}
                       </div>
                     )}
                   </div>
 
                   <div className="space-y-4">
-                    {dynamicResultText ? (
+                    {displayDynamicResultText ? (
                       <div className="prose prose-invert max-w-none">
                         <div className="text-xs leading-relaxed text-slate-200 font-sans">
-                          <TypewriterText text={dynamicResultText} speed={10} skip={isHistoryRestored} />
+                          <TypewriterText text={displayDynamicResultText} speed={10} skip={isHistoryRestored} />
                         </div>
                       </div>
                     ) : result ? (
-                      <>
-                        {/* 1. 检测摘要 Headline */}
-                        <div>
-                          <div className="text-[11px] font-bold uppercase tracking-widest text-blue-400">检测摘要</div>
-                          <p className="mt-1.5 text-sm font-bold leading-relaxed text-slate-100">
-                            {actualShouldTypeResult ? (
-                              <TypewriterText
-                                text={result.headline}
-                                speed={30}
-                                onComplete={() => {
-                                  if (conclusionPhase === 0) setConclusionPhase(1);
-                                }}
-                              />
-                            ) : (
-                              <span>{result.headline}</span>
-                            )}
-                          </p>
+                      selectedTemplate.id.startsWith("dezhou-6s-") && result.sixSData ? (
+                        (() => {
+                          const s6 = result.sixSData!;
+                          const score = s6.disorderScore;
+                          const isFail = score >= sixSThreshold;
+                          const effectiveVerdict = isFail ? tr("不合格", "Fail") : tr("合格", "Pass");
+                          const effectiveClause = isFail ? localizeSixSClauseRef(s6.nonCompliantClause, lang) : tr("无不符合项", "None");
+                          const effectiveRecord = isFail
+                            ? s6.issueRecord
+                            : s6.verdict === "不合格"
+                              ? tr(
+                                  `当前现场偏离度 ${score}% 低于所选阈值（${sixSThreshold}%），按当前尺度判定为合格（原检出参考：${s6.issueRecord}）`,
+                                  `Site deviation (${score}%) is below threshold (${sixSThreshold}%), passing under current criteria (Reference: ${s6.issueRecord})`
+                                )
+                              : s6.issueRecord;
+                          const scoreBarColor =
+                            score >= 81
+                              ? "bg-red-500"
+                              : score >= 61
+                                ? "bg-orange-500"
+                                : score >= 41
+                                  ? "bg-amber-400"
+                                  : "bg-emerald-500";
+                          return (
+                            <div className="space-y-3">
+                              {/* ① 判断依据（对应 6S 标准清单条款） */}
+                              <div className="rounded-xl border border-slate-700/70 bg-slate-900/70 p-3">
+                                <div className="text-[11px] font-bold tracking-wider text-blue-400">
+                                  {tr("① 判断依据（对应《6S 现场检查标准清单》）", "① Evaluation Basis (6S Site Inspection Checklist)")}
+                                </div>
+                                <ul className="mt-2 space-y-1.5">
+                                  {s6.basisList.map((b, idx) => (
+                                    <li key={idx} className="text-xs leading-relaxed text-slate-200 flex items-start gap-1.5">
+                                      <span className="mt-1.5 h-1.5 w-1.5 shrink-0 rounded-full bg-blue-400" />
+                                      <span>{localizeSixSClauseText(b, lang)}</span>
+                                    </li>
+                                  ))}
+                                </ul>
+                              </div>
 
-                          {/* 2. 检测摘要 Summary (Phase 1+) */}
-                          {(!actualShouldTypeResult || conclusionPhase >= 1) && (
-                            <p className="mt-2 text-xs leading-relaxed text-slate-400">
+                              {/* ② 量化评估（现场偏离度 · 5 级分阶 + 阈值实时演示） */}
+                              <div className="rounded-xl border border-slate-700/70 bg-slate-900/70 p-3">
+                                <div className="flex flex-wrap items-center justify-between gap-2">
+                                  <span className="text-[11px] font-bold tracking-wider text-amber-400">
+                                    {tr("② 量化评估（现场偏离度 · 5级分阶）", "② Quantitative Score (Deviation · 5 Grades)")}
+                                  </span>
+                                  <div className="flex items-center gap-1 text-[10px]">
+                                    <span className="text-slate-400 mr-1">{tr("不合格阈值：", "Fail Threshold:")}</span>
+                                    {[
+                                      { val: 40, label: tr("严格≥40%", "Strict ≥40%") },
+                                      { val: 60, label: tr("标准≥60%", "Std ≥60%") },
+                                      { val: 80, label: tr("高危≥80%", "High ≥80%") },
+                                    ].map((opt) => (
+                                      <button
+                                        key={opt.val}
+                                        type="button"
+                                        onClick={() => setSixSThreshold(opt.val)}
+                                        className={`rounded px-1.5 py-0.5 font-semibold cursor-pointer transition-colors ${
+                                          sixSThreshold === opt.val
+                                            ? "bg-amber-500/25 text-amber-300 border border-amber-400/50"
+                                            : "bg-slate-800 text-slate-400 border border-slate-700 hover:text-slate-200"
+                                        }`}
+                                      >
+                                        {opt.label}
+                                      </button>
+                                    ))}
+                                  </div>
+                                </div>
+
+                                <div className="mt-2.5 flex items-baseline gap-3">
+                                  <span className="text-2xl font-extrabold text-slate-100">{score}%</span>
+                                  <span className="rounded-md bg-slate-800 border border-slate-700 px-2 py-0.5 text-xs font-bold text-slate-200">
+                                    {localizeSixSGradeLabel(lang, s6.gradeLevel, s6.gradeLabel)}
+                                  </span>
+                                  <span className="text-[11px] text-slate-400">
+                                    {tr(`（当前阈值 ≥${sixSThreshold}% 判不合格）`, `(Fail if ≥${sixSThreshold}%)`)}
+                                  </span>
+                                </div>
+
+                                {/* 5 档分段刻度条 + 阈值标线 */}
+                                <div className="relative mt-2.5">
+                                  <div className="h-2.5 w-full overflow-hidden rounded-full bg-slate-800">
+                                    <div
+                                      className={`h-full transition-all duration-300 ${scoreBarColor}`}
+                                      style={{ width: `${Math.min(100, Math.max(2, score))}%` }}
+                                    />
+                                  </div>
+                                  <div
+                                    className="absolute -top-1 h-4 w-0.5 bg-red-400 shadow-[0_0_6px_rgba(248,113,113,0.9)]"
+                                    style={{ left: `${sixSThreshold}%` }}
+                                    title={tr(`不合格阈值：${sixSThreshold}%`, `Fail threshold: ${sixSThreshold}%`)}
+                                  />
+                                  <div className="mt-1.5 grid grid-cols-5 gap-1 text-center text-[9.5px]">
+                                    {SIX_S_GRADE_LEVELS.map((lv) => (
+                                      <div
+                                        key={lv.grade}
+                                        className={`rounded py-0.5 ${
+                                          s6.gradeLevel === lv.grade
+                                            ? "bg-slate-800 text-slate-100 font-bold border border-slate-600"
+                                            : "text-slate-500"
+                                        }`}
+                                      >
+                                        {lang === "en" ? `G${lv.grade} (${lv.range})` : `${lv.grade}级 (${lv.range})`}
+                                      </div>
+                                    ))}
+                                  </div>
+                                </div>
+                              </div>
+
+                              {/* ③ 判定结论（极简 3 行 6S 规范检查结果，绝无废话） */}
+                              <div
+                                className={`rounded-xl border p-3 ${
+                                  isFail
+                                    ? "border-red-500/40 bg-red-950/20"
+                                    : "border-emerald-500/40 bg-emerald-950/20"
+                                }`}
+                              >
+                                <div className="text-[11px] font-bold tracking-wider text-slate-300">
+                                  {tr("③ 判定结论（6S 规范检查结果）", "③ Inspection Verdict (6S Result)")}
+                                </div>
+                                <div className="mt-2 space-y-1.5 text-xs">
+                                  <div className="flex items-center gap-2">
+                                    <span className="w-20 shrink-0 text-slate-400">{tr("检查结果：", "Verdict:")}</span>
+                                    <span
+                                      className={`rounded-md px-2 py-0.5 text-xs font-extrabold ${
+                                        isFail
+                                          ? "bg-red-500/20 text-red-300 border border-red-500/40"
+                                          : "bg-emerald-500/20 text-emerald-300 border border-emerald-500/40"
+                                      }`}
+                                    >
+                                      {effectiveVerdict}
+                                    </span>
+                                  </div>
+                                  <div className="flex items-start gap-2">
+                                    <span className="w-20 shrink-0 text-slate-400">{tr("不符合项：", "Violation:")}</span>
+                                    <span className="font-semibold text-slate-100">{effectiveClause}</span>
+                                  </div>
+                                  <div className="flex items-start gap-2">
+                                    <span className="w-20 shrink-0 text-slate-400">{tr("问题记录：", "Details:")}</span>
+                                    <span className="text-slate-200 leading-relaxed">{effectiveRecord}</span>
+                                  </div>
+                                </div>
+                              </div>
+
+                              {/* 精简整改建议 */}
+                              {isFail && result.recommendations && result.recommendations.length > 0 && (
+                                <div className="rounded-xl border border-slate-800 bg-slate-900/40 px-3 py-2.5">
+                                  <div className="text-[10px] font-bold uppercase tracking-widest text-slate-500">{tr("整改建议", "Corrective Actions")}</div>
+                                  <ul className="mt-1.5 space-y-1">
+                                    {result.recommendations.slice(0, 3).map((rec, i) => (
+                                      <li key={i} className="flex items-start gap-1.5 text-[11px] text-slate-300">
+                                        <span className="mt-1.5 h-1 w-1 shrink-0 rounded-full bg-blue-500" />
+                                        <span>{rec}</span>
+                                      </li>
+                                    ))}
+                                  </ul>
+                                </div>
+                              )}
+                            </div>
+                          );
+                        })()
+                      ) : (
+                        <>
+                          {/* 原先非 6S 模版：右侧布局和展示数据 100% 保持原样不变 */}
+                          {/* 1. 检测摘要 Headline */}
+                          <div>
+                            <div className="text-[11px] font-bold uppercase tracking-widest text-blue-400">{tr("检测摘要", "Inspection Summary")}</div>
+                            <p className="mt-1.5 text-sm font-bold leading-relaxed text-slate-100">
                               {actualShouldTypeResult ? (
                                 <TypewriterText
-                                  text={result.summary}
-                                  speed={15}
+                                  text={result.headline}
+                                  speed={30}
                                   onComplete={() => {
-                                    if (conclusionPhase === 1) setConclusionPhase(2);
+                                    if (conclusionPhase === 0) setConclusionPhase(1);
                                   }}
                                 />
                               ) : (
-                                <span>{result.summary}</span>
+                                <span>{result.headline}</span>
                               )}
                             </p>
-                          )}
-                        </div>
 
-                        {/* Interactive Mapping Badge */}
-                        <div className="mt-4 flex items-center justify-start border-t border-slate-800/60 pt-4">
-                          <button
-                            type="button"
-                            className="inline-flex items-center gap-1.5 rounded-lg border border-blue-500/30 bg-blue-500/10 hover:bg-blue-500/20 px-2.5 py-1 text-[10px] font-semibold text-blue-400 cursor-pointer active:scale-95 transition-all shadow-[0_0_10px_rgba(59,130,246,0.15)]"
-                          >
-                            <Network className="h-3 w-3 animate-pulse text-blue-400" />
-                            <span>知识图谱关联</span>
-                          </button>
-                        </div>
+                            {/* 2. 检测摘要 Summary (Phase 1+) */}
+                            {(!actualShouldTypeResult || conclusionPhase >= 1) && (
+                              <p className="mt-2 text-xs leading-relaxed text-slate-400">
+                                {actualShouldTypeResult ? (
+                                  <TypewriterText
+                                    text={result.summary}
+                                    speed={15}
+                                    onComplete={() => {
+                                      if (conclusionPhase === 1) setConclusionPhase(2);
+                                    }}
+                                  />
+                                ) : (
+                                  <span>{result.summary}</span>
+                                )}
+                              </p>
+                            )}
+                          </div>
 
-                        {/* 3. 匹配资源与处置建议 (Phase 2+) */}
-                        {(!actualShouldTypeResult || conclusionPhase >= 2) && (
-                          <div className="grid grid-cols-2 gap-4 border-t border-slate-850 pt-4 mt-4 animate-in fade-in duration-500">
-                            {/* 匹配资源 */}
-                            <div>
-                              <div className="text-[10px] font-bold uppercase tracking-widest text-slate-500">匹配资源</div>
-                              <div className="mt-2 flex flex-wrap gap-1.5">
-                                {result.matchedResources.map((res, i) => {
-                                  if (actualShouldTypeResult && i > typedResourcesCount) return null;
-                                  if (actualShouldTypeResult && i === typedResourcesCount) {
-                                    return (
-                                      <span key={i} className="rounded bg-slate-800/50 px-2 py-0.5 text-[10px] text-slate-300 border border-slate-700">
-                                        <TypewriterText
-                                          text={res}
-                                          speed={40}
-                                          onComplete={() => {
-                                            setTypedResourcesCount(prev => prev + 1);
-                                          }}
-                                        />
-                                      </span>
-                                    );
-                                  }
-                                  return (
-                                    <span key={i} className="rounded bg-slate-800/50 px-2 py-0.5 text-[10px] text-slate-300 border border-slate-700">
-                                      {res}
-                                    </span>
-                                  );
-                                })}
-                              </div>
-                            </div>
+                          {/* Interactive Mapping Badge */}
+                          <div className="mt-4 flex items-center justify-start border-t border-slate-800/60 pt-4">
+                            <button
+                              type="button"
+                              className="inline-flex items-center gap-1.5 rounded-lg border border-blue-500/30 bg-blue-500/10 hover:bg-blue-500/20 px-2.5 py-1 text-[10px] font-semibold text-blue-400 cursor-pointer active:scale-95 transition-all shadow-[0_0_10px_rgba(59,130,246,0.15)]"
+                            >
+                              <Network className="h-3 w-3 animate-pulse text-blue-400" />
+                              <span>{tr("知识图谱关联", "Knowledge Graph")}</span>
+                            </button>
+                          </div>
 
-                            {/* 处置建议 (Phase 3+) */}
-                            {(!actualShouldTypeResult || conclusionPhase >= 3) && (
-                              <div className="animate-in fade-in duration-500">
-                                <div className="text-[10px] font-bold uppercase tracking-widest text-slate-500">处置建议</div>
-                                <ul className="mt-2 space-y-1">
-                                  {result.recommendations.map((rec, i) => {
-                                    if (actualShouldTypeResult && i > typedRecsCount) return null;
-                                    if (actualShouldTypeResult && i === typedRecsCount) {
+                          {/* 3. 匹配资源与处置建议 (Phase 2+) */}
+                          {(!actualShouldTypeResult || conclusionPhase >= 2) && (
+                            <div className="grid grid-cols-2 gap-4 border-t border-slate-850 pt-4 mt-4 animate-in fade-in duration-500">
+                              {/* 匹配资源 */}
+                              <div>
+                                <div className="text-[10px] font-bold uppercase tracking-widest text-slate-500">{tr("匹配资源", "Matched Resources")}</div>
+                                <div className="mt-2 flex flex-wrap gap-1.5">
+                                  {result.matchedResources.map((res, i) => {
+                                    if (actualShouldTypeResult && i > typedResourcesCount) return null;
+                                    if (actualShouldTypeResult && i === typedResourcesCount) {
                                       return (
-                                        <li key={i} className="flex items-start gap-1.5 text-[10px] text-slate-300">
-                                          <span className="mt-1 h-1 w-1 shrink-0 rounded-full bg-blue-500" />
+                                        <span key={i} className="rounded bg-slate-800/50 px-2 py-0.5 text-[10px] text-slate-300 border border-slate-700">
                                           <TypewriterText
-                                            text={rec}
-                                            speed={25}
+                                            text={res}
+                                            speed={40}
                                             onComplete={() => {
-                                              setTypedRecsCount(prev => prev + 1);
-                                              if (i === result.recommendations.length - 1) {
-                                                setConclusionPhase(4);
-                                              }
+                                              setTypedResourcesCount(prev => prev + 1);
                                             }}
                                           />
-                                        </li>
+                                        </span>
                                       );
                                     }
                                     return (
-                                      <li key={i} className="flex items-start gap-1.5 text-[10px] text-slate-300">
-                                        <span className="mt-1 h-1 w-1 shrink-0 rounded-full bg-blue-500" />
-                                        {rec}
-                                      </li>
+                                      <span key={i} className="rounded bg-slate-800/50 px-2 py-0.5 text-[10px] text-slate-300 border border-slate-700">
+                                        {res}
+                                      </span>
                                     );
                                   })}
-                                </ul>
+                                </div>
                               </div>
-                            )}
-                          </div>
-                        )}
-                      </>
+
+                              {/* 处置建议 (Phase 3+) */}
+                              {(!actualShouldTypeResult || conclusionPhase >= 3) && (
+                                <div className="animate-in fade-in duration-500">
+                                  <div className="text-[10px] font-bold uppercase tracking-widest text-slate-500">{tr("处置建议", "Recommendations")}</div>
+                                  <ul className="mt-2 space-y-1">
+                                    {result.recommendations.map((rec, i) => {
+                                      if (actualShouldTypeResult && i > typedRecsCount) return null;
+                                      if (actualShouldTypeResult && i === typedRecsCount) {
+                                        return (
+                                          <li key={i} className="flex items-start gap-1.5 text-[10px] text-slate-300">
+                                            <span className="mt-1 h-1 w-1 shrink-0 rounded-full bg-blue-500" />
+                                            <TypewriterText
+                                              text={rec}
+                                              speed={25}
+                                              onComplete={() => {
+                                                setTypedRecsCount(prev => prev + 1);
+                                                if (i === result.recommendations.length - 1) {
+                                                  setConclusionPhase(4);
+                                                }
+                                              }}
+                                            />
+                                          </li>
+                                        );
+                                      }
+                                      return (
+                                        <li key={i} className="flex items-start gap-1.5 text-[10px] text-slate-300">
+                                          <span className="mt-1 h-1 w-1 shrink-0 rounded-full bg-blue-500" />
+                                          {rec}
+                                        </li>
+                                      );
+                                    })}
+                                  </ul>
+                                </div>
+                              )}
+                            </div>
+                          )}
+                        </>
+                      )
                     ) : null}
                   </div>
                 </div>
@@ -4202,7 +4861,7 @@ export const AgentAnalysisPanel = React.forwardRef<AgentAnalysisPanelHandle, Age
                   <AlertTriangle className="h-6 w-6" />
                 </div>
                 <div className="text-center">
-                  <div className="text-sm font-bold text-red-400">分析执行失败</div>
+                  <div className="text-sm font-bold text-red-400">{tr("分析执行失败", "Analysis Failed")}</div>
                   <div className="mt-1 text-[10px] text-slate-500 max-w-[280px] mx-auto whitespace-pre-wrap break-all font-mono">
                     {errorMessage}
                   </div>
@@ -4224,7 +4883,7 @@ export const AgentAnalysisPanel = React.forwardRef<AgentAnalysisPanelHandle, Age
                       }`}
                   >
                     <Zap className={`h-4 w-4 ${canRun ? "fill-current" : ""}`} />
-                    重新分析
+                    {tr("重新分析", "Retry Analysis")}
                   </button>
                   <button
                     type="button"
@@ -4239,7 +4898,7 @@ export const AgentAnalysisPanel = React.forwardRef<AgentAnalysisPanelHandle, Age
                     className="px-3 py-1.5 bg-slate-800 hover:bg-red-950/50 text-slate-300 hover:text-red-400 border border-slate-700 hover:border-red-900/60 rounded-lg text-[11px] font-bold transition-all flex items-center justify-center gap-1.5 cursor-pointer shadow-md shrink-0"
                   >
                     <RotateCcw className="h-4 w-4" />
-                    重置区域
+                    {tr("重置区域", "Reset Area")}
                   </button>
                 </div>
               </div>
@@ -4277,13 +4936,15 @@ export const AgentAnalysisPanel = React.forwardRef<AgentAnalysisPanelHandle, Age
                     <History className="h-4 w-4" />
                   </div>
                   <div>
-                    <h4 className="text-xs font-black text-slate-100">分析历史归档</h4>
-                    <p className="text-[10px] text-slate-500 font-medium">查看并恢复历史多模态研判状态</p>
+                    <h4 className="text-xs font-black text-slate-100">{tr("分析历史归档", "Analysis History Archive")}</h4>
+                    <p className="text-[10px] text-slate-500 font-medium">{tr("查看并恢复历史多模态研判状态", "Review and restore past analysis results")}</p>
                   </div>
                 </div>
                 <div className="flex items-center gap-2">
                   <span className="rounded-full bg-blue-950/40 border border-blue-900/30 px-2 py-0.5 text-[9px] font-bold text-blue-400">
-                    {history.length} 条记录
+                    {totalArchiveCount && totalArchiveCount > history.length
+                      ? tr(`近 ${history.length} / 共 ${totalArchiveCount} 条`, `${history.length} / ${totalArchiveCount} items`)
+                      : tr(`${totalArchiveCount ?? history.length} 条记录`, `${totalArchiveCount ?? history.length} records`)}
                   </span>
                   {/* <button
                     type="button"
@@ -4315,8 +4976,8 @@ export const AgentAnalysisPanel = React.forwardRef<AgentAnalysisPanelHandle, Age
                       <History className="h-6 w-6" />
                     </div>
                     <div>
-                      <p className="text-xs font-bold text-slate-300">暂无历史分析数据</p>
-                      <p className="text-[10px] text-slate-500 mt-1">启动智能分析后，系统会自动保存成果</p>
+                      <p className="text-xs font-bold text-slate-300">{tr("暂无历史分析数据", "No Analysis History")}</p>
+                      <p className="text-[10px] text-slate-500 mt-1">{tr("启动智能分析后，系统会自动保存成果", "Results are saved automatically after running analysis")}</p>
                     </div>
                   </div>
                 ) : (
@@ -4339,11 +5000,11 @@ export const AgentAnalysisPanel = React.forwardRef<AgentAnalysisPanelHandle, Age
                         <div className="flex items-start justify-between gap-3">
                           <div className="flex-1 min-w-0">
                             <div className="flex items-center gap-2 flex-wrap">
-                              <span className="text-xs font-bold text-slate-200 truncate">{item.templateName}</span>
+                              <span className="text-xs font-bold text-slate-200 truncate">{localizeTemplateName(lang, item.templateId, item.templateName)}</span>
                               {item.mode === "realtime" ? (
-                                <span className="rounded bg-blue-950/50 px-1.5 py-0.5 text-[8px] font-black text-blue-400 border border-blue-900/30">实时</span>
+                                <span className="rounded bg-blue-950/50 px-1.5 py-0.5 text-[8px] font-black text-blue-400 border border-blue-900/30">{tr("实时", "Live")}</span>
                               ) : (
-                                <span className="rounded bg-emerald-950/50 px-1.5 py-0.5 text-[8px] font-black text-emerald-400 border border-emerald-900/30">离线</span>
+                                <span className="rounded bg-emerald-950/50 px-1.5 py-0.5 text-[8px] font-black text-emerald-400 border border-emerald-900/30">{tr("离线", "Offline")}</span>
                               )}
                             </div>
                             <div className="mt-1.5 flex items-center gap-3 text-[9px] text-slate-500 font-mono">
@@ -4365,7 +5026,7 @@ export const AgentAnalysisPanel = React.forwardRef<AgentAnalysisPanelHandle, Age
                         {/* Visual Previews and Summary headline */}
                         <div className="mt-3 bg-slate-950/40 border border-slate-800/30 rounded-lg p-2.5 flex flex-col gap-2">
                           <div className="flex items-center gap-2">
-                            <span className="text-[9px] font-bold text-slate-500 shrink-0 uppercase tracking-wider">采集素材</span>
+                            <span className="text-[9px] font-bold text-slate-500 shrink-0 uppercase tracking-wider">{tr("采集素材", "Assets")}</span>
                             <div className="flex -space-x-1.5 overflow-hidden">
                               {[
                                 ...(item.captures || []).map(c => ({ type: "image" as const, id: c.id, url: c.image })),
@@ -4387,7 +5048,7 @@ export const AgentAnalysisPanel = React.forwardRef<AgentAnalysisPanelHandle, Age
                                 </div>
                               ))}
                               {(!item.captures || item.captures.length === 0) && (!item.videos || item.videos.length === 0) && (!item.audios || item.audios.length === 0) && (
-                                <span className="text-[9px] text-slate-600 italic">无素材</span>
+                                <span className="text-[9px] text-slate-600 italic">{tr("无素材", "No assets")}</span>
                               )}
                               {((item.captures?.length || 0) + (item.videos?.length || 0) + (item.audios?.length || 0)) > 4 && (
                                 <div className="flex h-5 w-5 items-center justify-center rounded-full bg-slate-800 text-[8px] font-bold text-slate-400 ring-1 ring-slate-850 shrink-0">
@@ -4398,9 +5059,9 @@ export const AgentAnalysisPanel = React.forwardRef<AgentAnalysisPanelHandle, Age
                           </div>
                           <div className="border-t border-slate-800/40 my-0.5"></div>
                           <div className="flex items-start gap-1">
-                            <span className="text-[9px] font-bold text-slate-500 shrink-0 uppercase tracking-wider mt-0.5">分析结论</span>
+                            <span className="text-[9px] font-bold text-slate-500 shrink-0 uppercase tracking-wider mt-0.5">{tr("分析结论", "Summary")}</span>
                             <span className="text-[10px] text-slate-400 line-clamp-2 leading-relaxed flex-1 pl-1">
-                              {item.result?.headline || "未生成结论"}
+                              {(lang === "en" ? enTranslations[item.id]?.headline || enTranslations[item.id]?.issueRecord : undefined) || item.result?.headline || tr("未生成结论", "No conclusion")}
                             </span>
                           </div>
                         </div>
@@ -4411,13 +5072,27 @@ export const AgentAnalysisPanel = React.forwardRef<AgentAnalysisPanelHandle, Age
               </div>
 
               {/* Drawer Footer */}
-              <div className="border-t border-slate-800/80 bg-slate-950/30 px-4 py-3 shrink-0 flex items-center justify-between">
-                <span className="text-[9px] text-slate-600">
-                  数据将持久化保存于本地浏览器缓存
+              <div className="border-t border-slate-800/80 bg-slate-950/40 px-4 py-3 shrink-0 flex items-center justify-between gap-2">
+                <span className="text-[9.5px] text-slate-500">
+                  {tr("已持久化至本地归档库（抽屉展示近 10 条）", "Saved locally (showing latest 10)")}
                 </span>
-                <span className="text-[9px] text-slate-500 font-medium">
-                  最多保留 10 条
-                </span>
+                {onOpenFullArchive ? (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setShowHistoryDropdown(false);
+                      onOpenFullArchive();
+                    }}
+                    className="shrink-0 rounded-lg bg-blue-600/20 hover:bg-blue-600/30 border border-blue-500/40 px-2.5 py-1 text-[10.5px] font-bold text-blue-300 hover:text-blue-200 flex items-center gap-1 transition-all cursor-pointer active:scale-95"
+                  >
+                    <span>{tr("查看全部归档", "View All Archive")}</span>
+                    <ChevronRight className="h-3 w-3" />
+                  </button>
+                ) : (
+                  <span className="text-[9px] text-slate-500 font-medium">
+                    {tr("最近 10 条", "Latest 10")}
+                  </span>
+                )}
               </div>
             </motion.div>
           </>

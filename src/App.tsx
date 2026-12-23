@@ -3,15 +3,9 @@ import { Capacitor } from "@capacitor/core";
 import { App as CapacitorApp } from "@capacitor/app";
 import {
   Sparkles,
-  History,
   SlidersHorizontal,
-  HelpCircle,
-  FileText,
   BrainCircuit,
-  MessageSquare,
-  Send,
   RefreshCw,
-  Clock,
   ChevronRight,
   Database,
   ArrowRight,
@@ -28,18 +22,24 @@ import {
   Cloud,
   Check,
   ChevronDown,
-  Edit2,
-  X
+  X,
+  Archive,
+  Languages,
+  Monitor,
+  Tablet,
+  Smartphone
 } from "lucide-react";
+import { useI18n } from "./lib/i18n";
+import { useAdaptiveLayout, LayoutOverride } from "./lib/useAdaptiveLayout";
 import { SCENARIOS, ScenarioSelector } from "./components/ScenarioSelector";
 import { FileUploader } from "./components/FileUploader";
 import { AnalysisPanel } from "./components/AnalysisPanel";
-import { HistoryPanel } from "./components/HistoryPanel";
+import { HistoryArchivePage } from "./components/history/HistoryArchivePage";
 import { AiAnalysisWorkspace } from "./components/ai-analysis/AiAnalysisWorkspace";
-import { AiAnalysisWorkspacePad } from "./components/ai-analysis/AiAnalysisWorkspacePad";
 import { OpsWorkbench } from "./components/OpsWorkbench";
-import { Scenario, AnalysisResult, HistoryRecord } from "./types";
+import { Scenario, AnalysisResult, HistoryRecord, AnalysisHistoryItem } from "./types";
 import { templatesToScenarios, getStoredConfig } from "./lib/configStore";
+import { resolveQwenRequestConfig } from "./lib/qwenConfig";
 import { analyzeWithGemini } from "./utils/geminiService";
 import { loadHistoryRecords, saveHistoryRecordLocally, deleteHistoryRecordLocally } from "./utils/historyService";
 
@@ -49,76 +49,100 @@ const AVAILABLE_MODELS = [
     id: "qwen4-max",
     name: "qwen4-max",
     tag: "最新旗舰多模态",
+    tagEn: "Flagship Multimodal",
     category: "cloud" as const,
     provider: "qwen" as const,
-    desc: "最新旗舰多模态模型（1M上下文），支持【图像+视频时序帧】深度推理"
+    desc: "最新旗舰多模态模型（1M上下文），支持【图像+视频时序帧】深度推理",
+    descEn: "Latest flagship multimodal model (1M context) for deep [Image + Video Frame] reasoning"
   },
   {
     id: "qwen3.8-omni-flash",
     name: "qwen3.8-omni-flash",
     tag: "最新全模态",
+    tagEn: "Latest Omni",
     category: "cloud" as const,
     provider: "qwen" as const,
-    desc: "最新全模态极速版（1M上下文）：支持【视频+图片+音频】多模态联合输入"
+    desc: "最新全模态极速版（1M上下文）：支持【视频+图片+音频】多模态联合输入",
+    descEn: "Latest Omni Flash (1M context): supports joint [Video + Image + Audio] input"
   },
   {
     id: "qwen3.8-flash",
     name: "qwen3.8-flash",
     tag: "高速多模态",
+    tagEn: "Fast Multimodal",
     category: "cloud" as const,
     provider: "qwen" as const,
-    desc: "高性价比高速多模态（1M上下文），支持【图像+视频时序帧】快速分析"
+    desc: "高性价比高速多模态（1M上下文），支持【图像+视频时序帧】快速分析",
+    descEn: "Cost-effective high-speed multimodal (1M context) for fast [Image + Video Frame] analysis"
   },
   {
     id: "qwen3.7-plus",
     name: "qwen3.7-plus",
     tag: "云端多模态",
+    tagEn: "Cloud Multimodal",
     category: "cloud" as const,
     provider: "qwen" as const,
-    desc: "云端旗舰视觉模型，支持【图像+视频时序帧】分析"
+    desc: "云端旗舰视觉模型，支持【图像+视频时序帧】分析",
+    descEn: "Cloud flagship vision model supporting [Image + Video Frame] analysis"
   },
   {
     id: "qwen3.5-omni-plus",
     name: "qwen3.5-omni-plus",
     tag: "新一代全模态",
+    tagEn: "Next-Gen Omni",
     category: "cloud" as const,
     provider: "qwen" as const,
-    desc: "首选推荐：支持【视频+图片+音频】多模态联合输入深度研判"
+    desc: "首选推荐：支持【视频+图片+音频】多模态联合输入深度研判",
+    descEn: "Recommended: supports deep joint [Video + Image + Audio] multimodal analysis"
   },
   {
     id: "qwen-omni-turbo",
     name: "qwen-omni-turbo",
     tag: "全模态极速",
+    tagEn: "Omni Turbo",
     category: "cloud" as const,
     provider: "qwen" as const,
-    desc: "低延迟极速：单次仅支持单一模态（单视频或单图，不可图视混传）"
+    desc: "低延迟极速：单次仅支持单一模态（单视频或单图，不可图视混传）",
+    descEn: "Low-latency turbo: single modality per request (one video or one image)"
   },
   {
     id: "qwen3-vl:8b",
     name: "qwen3-vl:8b",
     tag: "本地视觉",
+    tagEn: "Local Vision",
     category: "local" as const,
     provider: "ollama" as const,
-    desc: "Ollama 本地视觉，专精【工业图像+视频抽帧】"
+    desc: "Ollama 本地视觉，专精【工业图像+视频抽帧】",
+    descEn: "Ollama local vision specialized for [Industrial Image + Video Frame] inspection"
   },
   {
     id: "qwen3.5:9b",
     name: "qwen3.5:9b",
     tag: "纯文本模型",
+    tagEn: "Text Only",
     category: "local" as const,
     provider: "ollama" as const,
-    desc: "通用语言模型，仅支持【文本核验】，不分析视频"
+    desc: "通用语言模型，仅支持【文本核验】，不分析视频",
+    descEn: "General language model for [Text Verification] only; does not analyze video"
   }
 ];
 
 export default function App() {
+  const { lang, toggleLang, tr } = useI18n();
+  const {
+    isNativeApp,
+    isDesktopLayout,
+    isPadLayout,
+    isCompactLayout,
+    layoutOverride,
+    setLayoutOverride,
+  } = useAdaptiveLayout();
+  const isPadMode = !isDesktopLayout;
   // Main view navigation tab
   const [activeTab, setActiveTab] = useState<"analyze" | "ai" | "history" | "ops">(() => {
     const saved = localStorage.getItem("app_active_tab");
     return (saved as "analyze" | "ai" | "history" | "ops") || "ai";
   });
-  // feat/android-apk 分支默认启用 Pad 平板布局（浏览器模拟调试与 APK 真机效果保持一致）
-  const [isPadMode, setIsPadMode] = useState<boolean>(true);
 
   // Handle Android hardware back button gracefully inside Capacitor
   useEffect(() => {
@@ -152,9 +176,21 @@ export default function App() {
   });
   const [selectedScenario, setSelectedScenario] = useState<Scenario>(() => dynamicScenarios[0] || SCENARIOS[0]);
 
+  const [configVersion, setConfigVersion] = useState<number>(0);
+  const [pendingRestoreRecord, setPendingRestoreRecord] = useState<{
+    item: AnalysisHistoryItem;
+    nonce: number;
+  } | null>(null);
+
   const handleConfigChanged = () => {
     const updated = templatesToScenarios(getStoredConfig().templates);
     setDynamicScenarios(updated);
+    setConfigVersion((prev) => prev + 1);
+  };
+
+  const handleRestoreArchiveToWorkspace = (item: AnalysisHistoryItem) => {
+    setPendingRestoreRecord({ item, nonce: Date.now() });
+    setActiveTab("ai");
   };
   const [fileBase64, setFileBase64] = useState<string>("");
   const [fileMimeType, setFileMimeType] = useState<string>("");
@@ -190,9 +226,9 @@ export default function App() {
   const [showApiKeyPlain, setShowApiKeyPlain] = useState<boolean>(false);
   const [showQwenApiKeyPlain, setShowQwenApiKeyPlain] = useState<boolean>(false);
 
-  // AI model switcher mode (Pad 模式默认使用千问/本地模型，不展示 Gemini)
+  // AI model switcher mode (默认使用千问/本地模型，Web 端可在模型下拉菜单中切换至 Gemini)
   const [aiMode, setAiMode] = useState<"gemini" | "qwen">(() => {
-    if (isPadMode) return "qwen";
+    if (isNativeApp) return "qwen";
     const saved = localStorage.getItem("ultron_ai_mode_v2");
     if (saved === "gemini" || saved === "qwen") return saved;
     return "qwen";
@@ -220,7 +256,7 @@ export default function App() {
         const cleaned = storedBase.replace(/^https?:\/\//, "");
         const hostPort = cleaned.split("/")[0];
         const [ip] = hostPort.split(":");
-        if (ip && ip !== "dashscope.aliyuncs.com" && ip !== "ws-t4w9zybkwmpgja5b.cn-beijing.maas.aliyuncs.com") {
+        if (ip && !ip.endsWith(".aliyuncs.com")) {
           return ip;
         }
       } catch (e) {
@@ -288,11 +324,8 @@ export default function App() {
     if (target?.provider === "qwen") {
       localStorage.setItem("ai_provider", "qwen");
       const currentKey = localStorage.getItem("qwen_api_key") || "";
-      if (currentKey.startsWith("sk-ws-")) {
-        localStorage.setItem("ai_base_url", "https://ws-t4w9zybkwmpgja5b.cn-beijing.maas.aliyuncs.com/compatible-mode/v1");
-      } else {
-        localStorage.setItem("ai_base_url", "https://dashscope.aliyuncs.com/compatible-mode/v1");
-      }
+      const qwenConfig = resolveQwenRequestConfig(currentKey);
+      localStorage.setItem("ai_base_url", qwenConfig.baseUrl);
     } else {
       localStorage.setItem("ai_provider", "ollama");
       const localUrl = localStorage.getItem("local_ollama_base_url") || `http://${localIp}:${localPort}/v1`;
@@ -470,10 +503,10 @@ export default function App() {
 
   return (
     <div className="h-screen bg-[#080d1a] text-slate-100 flex flex-col font-sans selection:bg-blue-600/30 selection:text-white overflow-hidden">
-      {/* Sleek Fixed Top Header */}
-      <header className={`relative shrink-0 bg-[#111827]/95 border-b border-slate-800 flex items-center justify-between shadow-lg z-40 ${isPadMode ? "px-3 py-2" : "px-4 md:px-8 py-3"}`}>
-        <div className="flex items-center gap-2.5">
-          <div className={`${isPadMode ? "h-8 w-8" : "h-9 w-9"} bg-blue-600 rounded-lg flex items-center justify-center text-white shrink-0 shadow-[0_0_10px_rgba(37,99,235,0.4)]`}>
+      {/* Sleek Fixed Top Header (Self-Adaptive for Web Desktop, Pad Landscape & Narrow Screens) */}
+      <header className={`relative shrink-0 bg-[#111827]/95 border-b border-slate-800 flex flex-wrap items-center justify-between gap-2 shadow-lg z-40 ${isDesktopLayout ? "px-5 py-2.5" : "px-3 py-2"}`}>
+        <div className="flex items-center gap-2.5 min-w-0">
+          <div className={`${isDesktopLayout ? "h-9 w-9" : "h-8 w-8"} bg-blue-600 rounded-lg flex items-center justify-center text-white shrink-0 shadow-[0_0_10px_rgba(37,99,235,0.4)]`}>
             <svg className="h-5 w-5" viewBox="0 0 24 24" fill="none" xmlns="http://www.w3.org/2000/svg">
               <rect x="3" y="6" width="18" height="13" rx="4" stroke="currentColor" strokeWidth="2" strokeLinecap="round" />
               <path d="M12 2V6" stroke="currentColor" strokeWidth="2" strokeLinecap="round" />
@@ -485,7 +518,7 @@ export default function App() {
               <rect x="21" y="10" width="2" height="5" rx="1" fill="#00F2FF" />
             </svg>
           </div>
-          <div>
+          <div className="min-w-0">
             <div className="flex items-center gap-2 flex-wrap">
               <h1 className="text-sm font-extrabold text-white flex items-center gap-1.5 leading-none tracking-wider uppercase font-mono">
                 ULTRONBOT SYSTEM
@@ -515,48 +548,20 @@ export default function App() {
                   }
                 >
                   {realtimeStatus === "ready"
-                    ? "监控已就绪"
+                    ? tr("监控已就绪", "Monitor Ready")
                     : realtimeStatus === "connecting"
-                      ? "正在连接"
+                      ? tr("正在连接", "Connecting")
                       : realtimeStatus === "error"
-                        ? "连接异常"
-                        : "等待连接"}
+                        ? tr("连接异常", "Conn Error")
+                        : tr("等待连接", "Standby")}
                 </span>
               </div>
             </div>
-            {!isPadMode && (
-              <p className="text-[10px] text-slate-400 font-medium mt-1">Image & Voice Semantic Analyzer with Gemini 3.5-Flash</p>
-            )}
           </div>
         </div>
 
         {/* Header Right Actions */}
-        <div className={`flex items-center ${isPadMode ? "gap-2" : "gap-3"}`}>
-          {/* {activeTab === "ai" && (
-            <div className="flex items-center bg-[#111827] p-1 rounded-xl border border-slate-800 gap-1">
-              <button
-                type="button"
-                onClick={() => setIsPadMode(false)}
-                className={`px-2.5 py-1.5 text-[11px] font-bold rounded-lg flex items-center gap-1 transition-all cursor-pointer ${!isPadMode
-                  ? "bg-blue-600/30 text-blue-400 border border-blue-500/50"
-                  : "text-slate-400 hover:text-slate-200 border border-transparent"
-                  }`}
-              >
-                桌面研判台
-              </button>
-              <button
-                type="button"
-                onClick={() => setIsPadMode(true)}
-                className={`px-2.5 py-1.5 text-[11px] font-bold rounded-lg flex items-center gap-1 transition-all cursor-pointer ${isPadMode
-                  ? "bg-emerald-600/30 text-emerald-400 border border-emerald-500/50"
-                  : "text-slate-400 hover:text-slate-200 border border-transparent"
-                  }`}
-              >
-                平板智能端
-              </button>
-            </div>
-          )} */}
-
+        <div className={`flex items-center flex-wrap ${isDesktopLayout ? "gap-2.5" : "gap-2"}`}>
           {/* Tab Controls in Header */}
           <div className="flex items-center bg-[#1f2937]/80 p-0.5 rounded-lg border border-slate-800 h-8">
             <button
@@ -569,7 +574,26 @@ export default function App() {
                 }`}
             >
               <BrainCircuit className="h-3.5 w-3.5" />
-              AI分析
+              {tr("AI分析", "AI Analysis")}
+            </button>
+            <button
+              id="nav-tab-history"
+              type="button"
+              disabled={hasActiveTask}
+              onClick={() => {
+                if (hasActiveTask) return;
+                setActiveTab("history");
+              }}
+              className={`h-full px-3 text-xs font-semibold rounded-md flex items-center gap-1.5 transition-all ${hasActiveTask
+                ? "opacity-40 cursor-not-allowed text-slate-500 hover:text-slate-500"
+                : activeTab === "history"
+                  ? "bg-blue-600 text-white shadow-sm cursor-pointer"
+                  : "text-slate-400 hover:text-slate-200 cursor-pointer"
+                }`}
+              title={hasActiveTask ? tr("自动分析运行中，无法切换页面", "Auto-analysis running; cannot switch tab") : tr("历史归档", "History Archive")}
+            >
+              <Archive className="h-3.5 w-3.5" />
+              {isDesktopLayout ? tr("历史归档", "History Archive") : tr("归档", "Archive")}
             </button>
             <button
               id="nav-tab-ops"
@@ -585,39 +609,15 @@ export default function App() {
                   ? "bg-blue-600 text-white shadow-sm cursor-pointer"
                   : "text-slate-400 hover:text-slate-200 cursor-pointer"
                 }`}
-              title={hasActiveTask ? "自动分析运行中，无法切换页面" : "运维工作台"}
+              title={hasActiveTask ? tr("自动分析运行中，无法切换页面", "Auto-analysis running; cannot switch tab") : tr("运维工作台", "Ops Console")}
             >
               <Settings className="h-3.5 w-3.5" />
-              {isPadMode ? "运维" : "运维工作台"}
+              {isDesktopLayout ? tr("运维工作台", "Ops Console") : tr("运维", "Ops")}
             </button>
           </div>
 
-          {/* AI Mode & Model Selector */}
-          <div className={`relative flex items-center ${isPadMode ? "" : "bg-[#111827]/80 border border-slate-850 rounded-xl p-0.5 mr-1 gap-1"}`} ref={modelDropdownRef}>
-            {!isPadMode && [
-              { id: "gemini", label: "Gemini模型" },
-              { id: "qwen", label: "千问大模型" },
-            ].map((option) => (
-              <button
-                key={option.id}
-                type="button"
-                disabled={hasActiveTask}
-                onClick={() => {
-                  if (hasActiveTask) return;
-                  setAiMode(option.id as any);
-                }}
-                className={`px-3 py-1.5 text-[11px] font-bold rounded-lg transition-all select-none ${hasActiveTask && aiMode !== option.id
-                  ? "opacity-40 cursor-not-allowed text-slate-500 hover:text-slate-500"
-                  : aiMode === option.id
-                    ? `bg-blue-600 text-white shadow-md shadow-blue-900/25 ${hasActiveTask ? "cursor-not-allowed opacity-60" : "cursor-pointer"}`
-                    : "text-slate-400 hover:text-slate-200 cursor-pointer"
-                  }`}
-                title={hasActiveTask ? "自动分析运行中，无法切换大模型" : undefined}
-              >
-                {option.label}
-              </button>
-            ))}
-
+          {/* Unified AI Model & Adaptive View Selector */}
+          <div className="relative flex items-center" ref={modelDropdownRef}>
             {/* 模型选择器按钮 (Model Selector Button) */}
             <div>
               <button
@@ -631,11 +631,11 @@ export default function App() {
                   ? "bg-slate-900/50 border-slate-800 text-slate-500 opacity-50 cursor-not-allowed"
                   : "bg-[#1f2937]/80 hover:bg-slate-800 border-slate-700/80 text-white cursor-pointer active:scale-95"
                   }`}
-                title={hasActiveTask ? "自动分析运行中，无法切换大模型" : "点击切换推理大模型"}
+                title={hasActiveTask ? tr("自动分析运行中，无法切换大模型", "Auto-analysis running; cannot switch model") : tr("点击切换推理大模型", "Switch inference model")}
               >
                 <Brain className="w-3.5 h-3.5 text-purple-400 shrink-0" />
-                <span className="font-bold text-purple-300 truncate max-w-[130px] font-mono text-[11px]">
-                  {currentModelName}
+                <span className="font-bold text-purple-300 truncate max-w-[140px] font-mono text-[11px]">
+                  {aiMode === "gemini" ? "Gemini Flash" : currentModelName}
                 </span>
                 <ChevronDown
                   className={`w-3.5 h-3.5 text-slate-400 shrink-0 transition-transform duration-200 ${!hasActiveTask && showModelDropdown ? "rotate-180" : ""
@@ -644,13 +644,17 @@ export default function App() {
               </button>
             </div>
 
-            {/* 模型下拉菜单（左对齐到 [Gemini模型] 外层容器左边缘） */}
+            {/* 模型下拉菜单 */}
             {!hasActiveTask && showModelDropdown && (
               <div className="absolute right-0 top-full mt-1.5 w-80 bg-[#192233] border border-slate-700 rounded-xl shadow-2xl z-50 p-2 space-y-1.5 animate-fade-in backdrop-blur-md">
                 <div className="px-2 py-1 text-[11px] font-bold text-slate-400 border-b border-slate-700/60 flex items-center justify-between">
-                  <span>选择 AI 推理模型底座</span>
+                  <span>{tr("选择 AI 推理模型底座", "Select AI Inference Model")}</span>
                   <span className="text-[10px] text-purple-400 font-mono">
-                    {AVAILABLE_MODELS.find(m => m.id === currentModelName)?.category === "cloud" ? "DashScope 云端" : "Ollama 本地"}
+                    {aiMode === "gemini"
+                      ? "Google Gemini"
+                      : AVAILABLE_MODELS.find(m => m.id === currentModelName)?.category === "cloud"
+                        ? tr("DashScope 云端", "DashScope Cloud")
+                        : tr("Ollama 本地", "Ollama Local")}
                   </span>
                 </div>
 
@@ -660,42 +664,43 @@ export default function App() {
                     <div className="flex items-center justify-between px-2 py-1 text-[10px] font-bold text-sky-400 bg-sky-950/40 rounded border border-sky-800/30">
                       <span className="flex items-center gap-1.5">
                         <Cloud className="w-3 h-3 text-sky-400" />
-                        云端大模型 (DashScope API)
+                        {tr("云端大模型 (DashScope API)", "Cloud Models (DashScope API)")}
                       </span>
-                      <span className="text-[9px] text-sky-300/80 font-normal">多模态旗舰</span>
+                      <span className="text-[9px] text-sky-300/80 font-normal">{tr("多模态旗舰", "Multimodal Flagship")}</span>
                     </div>
 
-                    {AVAILABLE_MODELS.filter(m => m.category === "cloud").map((m) => (
-                      <div
-                        key={m.id}
-                        onClick={() => selectModel(m.id)}
-                        className={`p-2 rounded-lg transition-all cursor-pointer flex items-start justify-between gap-2 border ${currentModelName === m.id
-                          ? "bg-purple-600/20 border-purple-500/50 text-white shadow-xs"
-                          : "hover:bg-slate-800/80 border-transparent text-slate-300"
-                          }`}
-                      >
-                        <div className="flex items-start gap-2 min-w-0 flex-1">
-                          <Cloud
-                            className={`w-4 h-4 shrink-0 mt-0.5 ${currentModelName === m.id ? "text-purple-400" : "text-sky-400"
-                              }`}
-                          />
-                          <div className="flex flex-col min-w-0 flex-1">
-                            <div className="flex items-center gap-1.5 flex-wrap">
-                              <span
-                                className={`text-xs font-medium font-mono ${currentModelName === m.id ? "text-purple-300 font-bold" : ""
-                                  }`}
-                              >
-                                {m.name}
-                              </span>
+                    {AVAILABLE_MODELS.filter(m => m.category === "cloud").map((m) => {
+                      const isSelected = aiMode === "qwen" && currentModelName === m.id;
+                      return (
+                        <div
+                          key={m.id}
+                          onClick={() => selectModel(m.id)}
+                          className={`p-2 rounded-lg transition-all cursor-pointer flex items-start justify-between gap-2 border ${isSelected
+                            ? "bg-purple-600/20 border-purple-500/50 text-white shadow-xs"
+                            : "hover:bg-slate-800/80 border-transparent text-slate-300"
+                            }`}
+                        >
+                          <div className="flex items-start gap-2 min-w-0 flex-1">
+                            <Cloud
+                              className={`w-4 h-4 shrink-0 mt-0.5 ${isSelected ? "text-purple-400" : "text-sky-400"}`}
+                            />
+                            <div className="flex flex-col min-w-0 flex-1">
+                              <div className="flex items-center gap-1.5 flex-wrap">
+                                <span
+                                  className={`text-xs font-medium font-mono ${isSelected ? "text-purple-300 font-bold" : ""}`}
+                                >
+                                  {m.name}
+                                </span>
+                              </div>
+                              <span className="text-[10px] text-slate-400 leading-relaxed mt-0.5 break-words block">{lang === "en" ? m.descEn : m.desc}</span>
                             </div>
-                            <span className="text-[10px] text-slate-400 leading-relaxed mt-0.5 break-words block">{m.desc}</span>
                           </div>
+                          {isSelected && (
+                            <Check className="w-4 h-4 text-purple-400 shrink-0 mt-0.5" />
+                          )}
                         </div>
-                        {currentModelName === m.id && (
-                          <Check className="w-4 h-4 text-purple-400 shrink-0 mt-0.5" />
-                        )}
-                      </div>
-                    ))}
+                      );
+                    })}
                   </div>
 
                   {/* 2. 本地模型分组 */}
@@ -703,7 +708,7 @@ export default function App() {
                     <div className="flex items-center justify-between px-2 py-1 text-[10px] font-bold text-emerald-400 bg-emerald-950/40 rounded border border-emerald-800/30">
                       <span className="flex items-center gap-1.5 shrink-0">
                         <Cpu className="w-3 h-3 text-emerald-400" />
-                        本地私有模型 (Ollama)
+                        {tr("本地私有模型 (Ollama)", "Local Models (Ollama)")}
                       </span>
 
                       <button
@@ -716,47 +721,123 @@ export default function App() {
                           setShowLocalServerModal(true);
                         }}
                         className="flex items-center gap-1 text-[9px] text-emerald-300 font-mono bg-emerald-900/50 hover:bg-emerald-800/80 px-2 py-0.5 rounded border border-emerald-700/60 transition-all cursor-pointer shadow-xs active:scale-95 group"
-                        title="点击配置本地 Ollama 服务 IP 和端口"
+                        title={tr("点击配置本地 Ollama 服务 IP 和端口", "Configure local Ollama server IP and port")}
                       >
-                        <span className="text-emerald-400/80">服务:</span>
+                        <span className="text-emerald-400/80">{tr("服务:", "Host:")}</span>
                         <span className="font-bold underline decoration-emerald-500/40 underline-offset-2">{localIp}:{localPort}</span>
                         <Settings className="w-2.5 h-2.5 text-emerald-400 group-hover:rotate-45 transition-transform" />
                       </button>
                     </div>
 
-                    {AVAILABLE_MODELS.filter(m => m.category === "local").map((m) => (
+                    {AVAILABLE_MODELS.filter(m => m.category === "local").map((m) => {
+                      const isSelected = aiMode === "qwen" && currentModelName === m.id;
+                      return (
+                        <div
+                          key={m.id}
+                          onClick={() => selectModel(m.id)}
+                          className={`p-2 rounded-lg transition-all cursor-pointer flex items-start justify-between gap-2 border ${isSelected
+                            ? "bg-purple-600/20 border-purple-500/50 text-white shadow-xs"
+                            : "hover:bg-slate-800/80 border-transparent text-slate-300"
+                            }`}
+                        >
+                          <div className="flex items-start gap-2 min-w-0 flex-1">
+                            <Cpu
+                              className={`w-4 h-4 shrink-0 mt-0.5 ${isSelected ? "text-purple-400" : "text-emerald-400"}`}
+                            />
+                            <div className="flex flex-col min-w-0 flex-1">
+                              <div className="flex items-center gap-1.5 flex-wrap">
+                                <span
+                                  className={`text-xs font-medium font-mono ${isSelected ? "text-purple-300 font-bold" : ""}`}
+                                >
+                                  {m.name}
+                                </span>
+                              </div>
+                              <span className="text-[10px] text-slate-400 leading-relaxed mt-0.5 break-words block">{lang === "en" ? m.descEn : m.desc}</span>
+                            </div>
+                          </div>
+                          {isSelected && (
+                            <Check className="w-4 h-4 text-purple-400 shrink-0 mt-0.5" />
+                          )}
+                        </div>
+                      );
+                    })}
+                  </div>
+
+                  {/* 3. Web 端可选：Google Gemini 模型 */}
+                  {!isNativeApp && (
+                    <div className="space-y-1 pt-1.5 border-t border-slate-700/60">
+                      <div className="flex items-center justify-between px-2 py-1 text-[10px] font-bold text-indigo-300 bg-indigo-950/40 rounded border border-indigo-800/30">
+                        <span className="flex items-center gap-1.5">
+                          <Sparkles className="w-3 h-3 text-indigo-400" />
+                          {tr("Google Gemini 接口", "Google Gemini API")}
+                        </span>
+                        <span className="text-[9px] text-indigo-300/80 font-normal">{tr("Web 兼容", "Web Option")}</span>
+                      </div>
                       <div
-                        key={m.id}
-                        onClick={() => selectModel(m.id)}
-                        className={`p-2 rounded-lg transition-all cursor-pointer flex items-start justify-between gap-2 border ${currentModelName === m.id
+                        onClick={() => {
+                          setAiMode("gemini");
+                          setShowModelDropdown(false);
+                        }}
+                        className={`p-2 rounded-lg transition-all cursor-pointer flex items-start justify-between gap-2 border ${aiMode === "gemini"
                           ? "bg-purple-600/20 border-purple-500/50 text-white shadow-xs"
                           : "hover:bg-slate-800/80 border-transparent text-slate-300"
                           }`}
                       >
                         <div className="flex items-start gap-2 min-w-0 flex-1">
-                          <Cpu
-                            className={`w-4 h-4 shrink-0 mt-0.5 ${currentModelName === m.id ? "text-purple-400" : "text-emerald-400"
-                              }`}
-                          />
+                          <Sparkles className={`w-4 h-4 shrink-0 mt-0.5 ${aiMode === "gemini" ? "text-purple-400" : "text-indigo-400"}`} />
                           <div className="flex flex-col min-w-0 flex-1">
-                            <div className="flex items-center gap-1.5 flex-wrap">
-                              <span
-                                className={`text-xs font-medium font-mono ${currentModelName === m.id ? "text-purple-300 font-bold" : ""
-                                  }`}
-                              >
-                                {m.name}
-                              </span>
-                            </div>
-                            <span className="text-[10px] text-slate-400 leading-relaxed mt-0.5 break-words block">{m.desc}</span>
+                            <span className={`text-xs font-medium font-mono ${aiMode === "gemini" ? "text-purple-300 font-bold" : ""}`}>
+                              Gemini Multimodal
+                            </span>
+                            <span className="text-[10px] text-slate-400 leading-relaxed mt-0.5 block">
+                              {tr("使用 Google AI Studio 密钥进行图像/语音多模态分析", "Use Google AI Studio key for image & audio analysis")}
+                            </span>
                           </div>
                         </div>
-                        {currentModelName === m.id && (
-                          <Check className="w-4 h-4 text-purple-400 shrink-0 mt-0.5" />
-                        )}
+                        {aiMode === "gemini" && <Check className="w-4 h-4 text-purple-400 shrink-0 mt-0.5" />}
                       </div>
-                    ))}
-                  </div>
+                    </div>
+                  )}
                 </div>
+
+                {/* 视图适配模式（仅 Web 浏览器端展示，默认自动根据屏幕尺寸适配） */}
+                {!isNativeApp && (
+                  <div className="pt-1.5 border-t border-slate-700/60 space-y-1.5">
+                    <div className="flex items-center justify-between px-1 text-[10px] text-slate-400">
+                      <span className="font-bold">{tr("界面布局适配", "Layout Density")}</span>
+                      <span className="font-mono text-[9px] text-slate-500">
+                        {isCompactLayout ? "Compact" : isDesktopLayout ? "Desktop" : "Pad"}
+                      </span>
+                    </div>
+                    <div className="grid grid-cols-3 gap-1 bg-slate-900/80 p-0.5 rounded-lg border border-slate-800">
+                      {(
+                        [
+                          { id: "auto", label: tr("自动适配", "Auto"), icon: Smartphone },
+                          { id: "desktop", label: tr("桌面宽屏", "Desktop"), icon: Monitor },
+                          { id: "pad", label: tr("平板紧凑", "Pad"), icon: Tablet },
+                        ] as Array<{ id: LayoutOverride; label: string; icon: typeof Monitor }>
+                      ).map((opt) => {
+                        const Icon = opt.icon;
+                        const active = layoutOverride === opt.id;
+                        return (
+                          <button
+                            key={opt.id}
+                            type="button"
+                            onClick={() => setLayoutOverride(opt.id)}
+                            className={`py-1 px-1.5 rounded-md text-[10px] font-bold flex items-center justify-center gap-1 transition-all cursor-pointer ${
+                              active
+                                ? "bg-blue-600 text-white shadow-xs"
+                                : "text-slate-400 hover:text-slate-200 hover:bg-slate-800/70"
+                            }`}
+                          >
+                            <Icon className="h-3 w-3 shrink-0" />
+                            <span>{opt.label}</span>
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </div>
+                )}
 
                 {/* 底部：API 密钥配置入口 */}
                 <div className="pt-1.5 border-t border-slate-700/60">
@@ -775,11 +856,11 @@ export default function App() {
                       ? "bg-emerald-950/40 border-emerald-800/70 text-emerald-400 hover:bg-emerald-900/50"
                       : "bg-slate-800/70 border-slate-700/70 text-slate-300 hover:bg-slate-800 hover:text-white"
                       }`}
-                    title="配置 API Key"
+                    title={tr("配置 API Key", "Configure API Key")}
                   >
                     <span className="flex items-center gap-2">
                       <Key className={`h-3.5 w-3.5 shrink-0 ${(userApiKey || qwenApiKey) ? "text-emerald-400" : "text-slate-400"}`} />
-                      <span>{(userApiKey || qwenApiKey) ? "API 密钥（已配专属 Key）" : "配置 API Key / 密钥"}</span>
+                      <span>{(userApiKey || qwenApiKey) ? tr("API 密钥（已配专属 Key）", "API Keys (Custom Configured)") : tr("配置 API Key / 密钥", "Configure API Keys")}</span>
                     </span>
                     <Settings className="h-3.5 w-3.5 opacity-70 shrink-0" />
                   </button>
@@ -788,55 +869,84 @@ export default function App() {
             )}
           </div>
 
-          {/* Pad Top-Header History Button (Opens AI Analysis History Drawer) */}
-          {isPadMode && activeTab === "ai" && (
-            <button
-              type="button"
-              disabled={hasActiveTask}
-              onClick={() => setHistoryOpenTrigger((prev) => prev + 1)}
-              className={`h-8 w-8 rounded-lg border flex items-center justify-center transition-all ${hasActiveTask
-                ? "cursor-not-allowed border-slate-800 bg-slate-900/50 text-slate-600 opacity-50"
-                : "bg-[#1f2937]/80 border-slate-800 text-slate-300 hover:bg-[#2e3b4e] hover:text-white cursor-pointer active:scale-95"
-                }`}
-              title={hasActiveTask ? "自动分析运行中，无法查看历史" : "查看分析历史记录"}
-            >
-              <History className="h-3.5 w-3.5" />
-            </button>
-          )}
+          {/* Top-Right Language Switcher */}
+          <button
+            id="btn-lang-toggle"
+            type="button"
+            onClick={toggleLang}
+            className="h-8 px-2.5 rounded-lg border bg-[#1f2937]/80 border-slate-700/80 text-slate-200 hover:bg-slate-800 hover:text-white hover:border-blue-500/60 flex items-center gap-1.5 transition-all cursor-pointer active:scale-95 shrink-0"
+            title={tr("切换界面语言 (中文 / English)", "Switch Language (中文 / English)")}
+          >
+            <Languages className="h-3.5 w-3.5 text-blue-400 shrink-0" />
+            <span className="text-[11px] font-bold tracking-wide font-mono">
+              {lang === "zh" ? "EN" : "中"}
+            </span>
+          </button>
         </div>
       </header>
 
-      {/* Main Content Stage - Independently Scrollable */}
+      {/* Main Content Stage - Self-Adaptive Scroll & Padding */}
       <main
-        className={`flex-1 flex flex-col ${activeTab === "ai"
-          ? isPadMode
-            ? "overflow-hidden px-2.5 py-2"
-            : "overflow-hidden px-2 pt-2 pb-4 md:px-3 md:pt-3 md:pb-5 lg:px-4 lg:pt-4 lg:pb-6"
-          : isPadMode
-            ? "overflow-y-auto p-3 space-y-4"
-            : "overflow-y-auto p-4 md:p-6 lg:p-8 space-y-6"
+        className={`flex-1 flex flex-col min-h-0 ${(activeTab === "ai" || activeTab === "history")
+          ? isCompactLayout
+            ? "overflow-y-auto px-2.5 py-2"
+            : isDesktopLayout
+              ? "overflow-hidden px-4 py-3"
+              : "overflow-hidden px-2.5 py-2"
+          : isDesktopLayout
+            ? "overflow-y-auto p-4 md:p-6 space-y-6"
+            : "overflow-y-auto p-3 space-y-4"
           }`}
       >
         <div
-          className={`${activeTab === "ai" ? "w-full flex-1 min-h-0" : isPadMode ? "w-full mx-auto" : "max-w-7xl w-full mx-auto space-y-6"
+          className={`${(activeTab === "ai" || activeTab === "history")
+            ? isCompactLayout
+              ? "w-full flex flex-col"
+              : "w-full flex-1 min-h-0 flex flex-col"
+            : isDesktopLayout
+              ? "max-w-[1600px] w-full mx-auto space-y-6"
+              : "w-full mx-auto"
             }`}
         >
 
-          {/* Gemini API Key Configuration Alert */}
-          {/* {!systemHealth.checking && !systemHealth.configured && (
-            <div className="bg-amber-950/40 border border-amber-900/60 rounded-2xl p-4 flex gap-3 shadow-lg animate-fade-in">
-              <Info className="h-5 w-5 text-amber-500 shrink-0 mt-0.5" />
-              <div className="space-y-1">
-                <h4 className="text-xs font-bold text-amber-400">未检测到 GEMINI_API_KEY 配置</h4>
-                <p className="text-[11px] text-amber-300/80 leading-relaxed font-medium">
-                  当前系统后台未注入 `GEMINI_API_KEY` 环境变量。请在页面右上角的 **Settings &gt; Secrets** 面板中，添加 `GEMINI_API_KEY` 键并提供您的 Google AI Studio 密钥，之后刷新页面。
-                </p>
-              </div>
-            </div>
-          )} */}
+          {/* AI 分析工作台（切换至历史归档/运维时后台保活，统一适配 Web 与 Pad） */}
+          <div
+            className={
+              activeTab === "ai"
+                ? isCompactLayout
+                  ? "w-full flex flex-col"
+                  : "w-full flex-1 min-h-0 flex flex-col"
+                : "hidden"
+            }
+          >
+            <AiAnalysisWorkspace
+              aiMode={aiMode}
+              onActiveTaskChange={setHasActiveTask}
+              onRealtimeStatusChange={setRealtimeStatus}
+              historyOpenTrigger={historyOpenTrigger}
+              onOpenFullArchive={() => setActiveTab("history")}
+              externalRestoreItem={pendingRestoreRecord}
+              configVersion={configVersion}
+            />
+          </div>
 
-          {/* Tab 1: Analyzer workspace */}
-          {activeTab === "analyze" ? (
+          {/* 历史归档页面 */}
+          {activeTab === "history" && (
+            <div className={isCompactLayout ? "w-full flex flex-col min-h-[75vh]" : "w-full flex-1 min-h-0 flex flex-col"}>
+              <HistoryArchivePage
+                isPadMode={isPadMode}
+                onRestoreToWorkspace={handleRestoreArchiveToWorkspace}
+              />
+            </div>
+          )}
+
+          {/* 运维工作台 */}
+          {activeTab === "ops" && (
+            <OpsWorkbench onConfigChanged={handleConfigChanged} />
+          )}
+
+          {/* Tab 1: Analyzer workspace (legacy route retained if selected) */}
+          {activeTab === "analyze" && (
             <div className="space-y-6">
               {/* Dashboard Metrics Strip */}
               <div className="grid grid-cols-2 md:grid-cols-4 gap-4 animate-fade-in">
@@ -1017,54 +1127,11 @@ export default function App() {
 
               </div>
             </div>
-          ) : activeTab === "ai" ? (
-            isPadMode ? (
-              <AiAnalysisWorkspacePad
-                aiMode={aiMode}
-                onActiveTaskChange={setHasActiveTask}
-                onRealtimeStatusChange={setRealtimeStatus}
-                historyOpenTrigger={historyOpenTrigger}
-              />
-            ) : (
-              <AiAnalysisWorkspace aiMode={aiMode} onActiveTaskChange={setHasActiveTask} />
-            )
-          ) : activeTab === "ops" ? (
-            <OpsWorkbench onConfigChanged={handleConfigChanged} />
-          ) : (
-            // Tab 3: Records Dashboard
-            <div className="animate-fade-in space-y-4">
-              <div className="flex items-center justify-between border-b border-slate-800 pb-3">
-                <div>
-                  <h2 className="text-base font-bold text-slate-100 flex items-center gap-2">
-                    <Database className="h-4.5 w-4.5 text-blue-500" />
-                    智能决策分析快照历史
-                  </h2>
-                  <p className="text-xs text-slate-400">汇总所有已分析的图像/语音结果与结构化建议报告</p>
-                </div>
-
-                <span className="text-xs bg-[#1e293b] text-blue-400 font-mono font-bold px-2.5 py-1 rounded-full border border-slate-700">
-                  共 {historyRecords.length} 条已存归档
-                </span>
-              </div>
-
-              <HistoryPanel
-                records={historyRecords}
-                onDeleteRecord={deleteHistoryRecord}
-                onSelectRecord={(rec) => {
-                  // If user clicks from list, let's open details inside history modal
-                }}
-              />
-            </div>
           )}
         </div>
       </main>
 
-      {/* Sleek Fixed Bottom Footer (Hidden in Pad / APK mode to maximize screen space) */}
-      {!isPadMode && (
-        <footer className="shrink-0 border-t border-slate-800 bg-[#0c1220] py-3.5 px-4 text-center text-[11px] text-slate-500 font-medium z-10">
-          <p>© 2026 多模态智能识别分析系统 • 融合多尺度卷积检测与声谱声学多维语义研判</p>
-        </footer>
-      )}
+      {/* Footer omitted on full-viewport workbench to maximize live video & analysis area */}
 
       {/* API Key Configuration Modal Overlay */}
       {showKeyModal && (
@@ -1076,10 +1143,10 @@ export default function App() {
               </div>
               <div className="space-y-1">
                 <h3 className="text-sm font-extrabold text-slate-100 flex items-center gap-2">
-                  配置专属 API Key
+                  {tr("配置专属 API Key", "Configure Custom API Keys")}
                 </h3>
                 <p className="text-[11px] text-slate-400 leading-relaxed">
-                  添加您自己的 API 密钥，我们将保存在您当前的本地浏览器（Local Storage），分析请求将在后台直接转发，安全不留痕。
+                  {tr("添加您自己的 API 密钥，我们将保存在您当前的本地浏览器（Local Storage），分析请求将在后台直接转发，安全不留痕。", "Add your own API keys. They are stored locally in your browser (Local Storage) and forwarded directly for analysis.")}
                 </p>
               </div>
             </div>
@@ -1087,12 +1154,12 @@ export default function App() {
             {/* Gemini Key Input */}
             <div className="space-y-2">
               <label className="block text-[11px] font-bold text-slate-400 uppercase tracking-wider">
-                您的 GEMINI_API_KEY
+                {tr("您的 GEMINI_API_KEY", "Your GEMINI_API_KEY")}
               </label>
               <div className="relative flex items-center">
                 <input
                   type={showApiKeyPlain ? "text" : "password"}
-                  placeholder={systemHealth.configured ? "已配置系统默认 Key（可在此处输入新 Key 覆盖）" : "请输入您的 AI Studio Gemini API Key"}
+                  placeholder={systemHealth.configured ? tr("已配置系统默认 Key（可在此处输入新 Key 覆盖）", "System default key configured (enter new key to override)") : tr("请输入您的 AI Studio Gemini API Key", "Enter your AI Studio Gemini API Key")}
                   value={tempApiKey}
                   onChange={(e) => setTempApiKey(e.target.value)}
                   className="w-full bg-slate-950 border border-slate-800 rounded-xl py-3 pl-4 pr-11 text-xs text-slate-100 placeholder:text-slate-500 focus:outline-none focus:border-blue-500 font-mono"
@@ -1107,19 +1174,19 @@ export default function App() {
               </div>
               <p className="text-[10px] text-slate-500 flex items-center gap-1">
                 <Info className="h-3 w-3 shrink-0" />
-                获取密钥请访问：<a href="https://aistudio.google.com/apikey" target="_blank" rel="noreferrer" className="text-blue-400 hover:underline">Google AI Studio</a>
+                {tr("获取密钥请访问：", "Get your key at: ")}<a href="https://aistudio.google.com/apikey" target="_blank" rel="noreferrer" className="text-blue-400 hover:underline">Google AI Studio</a>
               </p>
             </div>
 
             {/* Qwen Key Input */}
             <div className="space-y-2">
               <label className="block text-[11px] font-bold text-slate-400 uppercase tracking-wider">
-                您的 QWEN_API_KEY (通义千问)
+                {tr("您的 QWEN_API_KEY (通义千问)", "Your QWEN_API_KEY (Alibaba Cloud)")}
               </label>
               <div className="relative flex items-center">
                 <input
                   type={showQwenApiKeyPlain ? "text" : "password"}
-                  placeholder="请输入您的阿里云 DashScope API Key"
+                  placeholder={tr("请输入您的阿里云 DashScope API Key", "Enter your Alibaba Cloud DashScope API Key")}
                   value={tempQwenApiKey}
                   onChange={(e) => setTempQwenApiKey(e.target.value)}
                   className="w-full bg-slate-950 border border-slate-800 rounded-xl py-3 pl-4 pr-11 text-xs text-slate-100 placeholder:text-slate-500 focus:outline-none focus:border-blue-500 font-mono"
@@ -1134,21 +1201,21 @@ export default function App() {
               </div>
               <p className="text-[10px] text-slate-500 flex items-center gap-1">
                 <Info className="h-3 w-3 shrink-0" />
-                获取密钥请访问：<a href="https://dashscope.console.aliyun.com/" target="_blank" rel="noreferrer" className="text-blue-400 hover:underline">阿里云 DashScope 控制台</a>
+                {tr("获取密钥请访问：", "Get your key at: ")}<a href="https://dashscope.console.aliyun.com/" target="_blank" rel="noreferrer" className="text-blue-400 hover:underline">{tr("阿里云 DashScope 控制台", "Alibaba Cloud DashScope Console")}</a>
               </p>
             </div>
 
             {/* Local Ollama IP & Port Configuration */}
             <div className="space-y-2 pt-1 border-t border-slate-800/80">
               <label className="block text-[11px] font-bold text-emerald-400 uppercase tracking-wider flex items-center justify-between">
-                <span>本地请求 IP &amp; 端口 (Ollama)</span>
+                <span>{tr("本地请求 IP & 端口 (Ollama)", "Local Host IP & Port (Ollama)")}</span>
                 <span className="text-[10px] text-emerald-500/80 font-normal font-mono">http://{tempLocalIp || "127.0.0.1"}:{tempLocalPort || "11434"}/v1</span>
               </label>
               <div className="grid grid-cols-3 gap-2">
                 <div className="col-span-2 relative flex items-center">
                   <input
                     type="text"
-                    placeholder="IP (例如 127.0.0.1)"
+                    placeholder={tr("IP (例如 127.0.0.1)", "IP (e.g. 127.0.0.1)")}
                     value={tempLocalIp}
                     onChange={(e) => setTempLocalIp(e.target.value)}
                     className="w-full bg-slate-950 border border-slate-800 rounded-xl py-2.5 px-3 text-xs text-emerald-300 placeholder:text-slate-500 focus:outline-none focus:border-emerald-500 font-mono"
@@ -1157,7 +1224,7 @@ export default function App() {
                 <div className="relative flex items-center">
                   <input
                     type="text"
-                    placeholder="端口 (默认 11434)"
+                    placeholder={tr("端口 (默认 11434)", "Port (default 11434)")}
                     value={tempLocalPort}
                     onChange={(e) => setTempLocalPort(e.target.value)}
                     className="w-full bg-slate-950 border border-slate-800 rounded-xl py-2.5 px-3 text-xs text-emerald-300 placeholder:text-slate-500 focus:outline-none focus:border-emerald-500 font-mono"
@@ -1166,7 +1233,7 @@ export default function App() {
               </div>
               <p className="text-[10px] text-slate-500 flex items-center gap-1">
                 <Info className="h-3 w-3 shrink-0 text-emerald-500/80" />
-                设置局域网或本机 Ollama 服务请求 API 地址
+                {tr("设置局域网或本机 Ollama 服务请求 API 地址", "Set LAN or local Ollama server API endpoint")}
               </p>
             </div>
 
@@ -1189,7 +1256,7 @@ export default function App() {
                   : "bg-slate-900/40 border-slate-800/80 text-slate-600 cursor-not-allowed"
                   }`}
               >
-                清除本地 Key
+                {tr("清除本地 Key", "Clear Local Keys")}
               </button>
 
               <div className="flex items-center gap-2">
@@ -1198,7 +1265,7 @@ export default function App() {
                   onClick={() => setShowKeyModal(false)}
                   className="px-4 py-2.5 bg-slate-800 hover:bg-slate-750 text-slate-300 border border-slate-750 rounded-xl text-xs font-bold transition-all cursor-pointer"
                 >
-                  取消
+                  {tr("取消", "Cancel")}
                 </button>
                 <button
                   type="button"
@@ -1231,7 +1298,7 @@ export default function App() {
                   }}
                   className="px-5 py-2.5 bg-blue-600 hover:bg-blue-500 text-white rounded-xl text-xs font-bold transition-all shadow-md shadow-blue-900/20 cursor-pointer"
                 >
-                  保存配置
+                  {tr("保存配置", "Save Config")}
                 </button>
               </div>
             </div>
@@ -1250,8 +1317,8 @@ export default function App() {
                   <Cpu className="w-4 h-4" />
                 </div>
                 <div>
-                  <h3 className="text-sm font-bold text-slate-100">本地 Ollama 服务配置</h3>
-                  <p className="text-[11px] text-slate-400">配置局域网或本机部署的 Ollama 推理服务</p>
+                  <h3 className="text-sm font-bold text-slate-100">{tr("本地 Ollama 服务配置", "Local Ollama Server Config")}</h3>
+                  <p className="text-[11px] text-slate-400">{tr("配置局域网或本机部署的 Ollama 推理服务", "Configure LAN or local Ollama inference server")}</p>
                 </div>
               </div>
               <button
@@ -1266,8 +1333,8 @@ export default function App() {
             {/* API URL Preview Box */}
             <div className="bg-slate-950/80 border border-emerald-900/40 rounded-xl p-3.5 space-y-1.5">
               <div className="text-[10px] font-bold text-emerald-400 uppercase tracking-wider flex items-center justify-between">
-                <span>请求完整接口地址 (Base URL)</span>
-                <span className="text-[9px] px-1.5 py-0.5 bg-emerald-500/20 text-emerald-300 rounded font-normal font-mono">/v1 API 兼容</span>
+                <span>{tr("请求完整接口地址 (Base URL)", "Full Endpoint (Base URL)")}</span>
+                <span className="text-[9px] px-1.5 py-0.5 bg-emerald-500/20 text-emerald-300 rounded font-normal font-mono">{tr("/v1 API 兼容", "/v1 API Compatible")}</span>
               </div>
               <div className="text-xs text-emerald-300 font-mono break-all font-semibold bg-emerald-950/30 p-2 rounded-lg border border-emerald-900/30">
                 http://{tempLocalIp || "127.0.0.1"}:{tempLocalPort || "11434"}/v1
@@ -1279,11 +1346,11 @@ export default function App() {
               <div className="grid grid-cols-3 gap-3">
                 <div className="col-span-2 space-y-1.5">
                   <label className="block text-[11px] font-bold text-slate-300">
-                    服务 IP 地址
+                    {tr("服务 IP 地址", "Server IP Address")}
                   </label>
                   <input
                     type="text"
-                    placeholder="例如 127.0.0.1 或局域网 IP"
+                    placeholder={tr("例如 127.0.0.1 或局域网 IP", "e.g. 127.0.0.1 or LAN IP")}
                     value={tempLocalIp}
                     onChange={(e) => setTempLocalIp(e.target.value)}
                     className="w-full bg-slate-950 border border-slate-800 focus:border-emerald-500 rounded-xl py-2.5 px-3 text-xs text-emerald-300 placeholder:text-slate-600 focus:outline-none font-mono"
@@ -1291,11 +1358,11 @@ export default function App() {
                 </div>
                 <div className="space-y-1.5">
                   <label className="block text-[11px] font-bold text-slate-300">
-                    端口
+                    {tr("端口", "Port")}
                   </label>
                   <input
                     type="text"
-                    placeholder="默认 11434"
+                    placeholder={tr("默认 11434", "Default 11434")}
                     value={tempLocalPort}
                     onChange={(e) => setTempLocalPort(e.target.value)}
                     className="w-full bg-slate-950 border border-slate-800 focus:border-emerald-500 rounded-xl py-2.5 px-3 text-xs text-emerald-300 placeholder:text-slate-600 focus:outline-none font-mono"
@@ -1313,9 +1380,9 @@ export default function App() {
                   }}
                   className="text-[11px] text-slate-400 hover:text-emerald-400 transition-colors flex items-center gap-1 cursor-pointer"
                 >
-                  ↺ 恢复本机默认 (127.0.0.1:11434)
+                  {tr("↺ 恢复本机默认 (127.0.0.1:11434)", "↺ Reset to localhost (127.0.0.1:11434)")}
                 </button>
-                <span className="text-[10px] text-slate-500">支持局域网内多台机器共享</span>
+                <span className="text-[10px] text-slate-500">{tr("支持局域网内多台机器共享", "Shareable across LAN devices")}</span>
               </div>
             </div>
 
@@ -1326,7 +1393,7 @@ export default function App() {
                 onClick={() => setShowLocalServerModal(false)}
                 className="px-4 py-2.5 bg-slate-800 hover:bg-slate-750 text-slate-300 border border-slate-700 rounded-xl text-xs font-semibold transition-colors cursor-pointer"
               >
-                取消
+                {tr("取消", "Cancel")}
               </button>
               <button
                 type="button"
@@ -1336,7 +1403,7 @@ export default function App() {
                 }}
                 className="px-5 py-2.5 bg-emerald-600 hover:bg-emerald-500 text-white rounded-xl text-xs font-bold transition-all shadow-md shadow-emerald-900/30 cursor-pointer"
               >
-                保存并应用
+                {tr("保存并应用", "Save & Apply")}
               </button>
             </div>
           </div>

@@ -173,6 +173,9 @@ export interface AgentNodeCall {
   status: NodeStatus;
   summary: string;
   evidenceUrl?: string; // 新增：截取的图片或视频证据 URL
+  statusLabel?: string; // 可选：节点完成态自定义状态标签（如“已匹配 3 项”）
+  matchedRuleTags?: string[]; // 可选：6S 规则匹配命中的维度标签
+  matchedRuleItems?: string[]; // 可选：6S 规则匹配命中的具体规则条目（展开后展示）
 }
 
 export interface AgentTemplate {
@@ -198,13 +201,27 @@ export interface AgentAnalysisTrace {
   nodes: AgentNodeCall[];
 }
 
+export interface SixSResultData {
+  basisList: string[];
+  disorderScore: number; // 0-100 混乱/偏离度百分比
+  gradeLevel: 1 | 2 | 3 | 4 | 5;
+  gradeLabel: string;
+  threshold: number; // 默认 60（>=60% 不合格）
+  verdict: "合格" | "不合格";
+  nonCompliantClause: string;
+  issueRecord: string;
+}
+
 export interface AgentAnalysisResult {
   headline: string;
   summary: string;
   riskLevel: "低" | "中" | "高";
   matchedResources: string[];
   recommendations: string[];
+  sixSData?: SixSResultData;
 }
+
+export type ReviewStatus = "pending" | "confirmed" | "false_positive" | "resolved";
 
 export interface AnalysisHistoryItem {
   id: string;
@@ -220,4 +237,12 @@ export interface AnalysisHistoryItem {
   markdownResult?: string;
   thinkingLogs?: string[];
   thinkingStep?: number;
+  // 归档扩展元信息（可选，完全向后兼容旧记录）
+  modelName?: string;
+  durationMs?: number;
+  sixSThreshold?: number;
+  thumbnail?: string;
+  reviewStatus?: ReviewStatus;
+  reviewNote?: string;
+  reviewedAt?: number;
 }

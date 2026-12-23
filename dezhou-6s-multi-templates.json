@@ -1,0 +1,372 @@
+{
+  "schemaVersion": "1.0",
+  "exportedAt": "2026-12-21T17:20:00.000Z",
+  "templates": [
+    {
+      "id": "dezhou-6s-baseline-diff",
+      "name": "6S 点位基准差分比对 · 合格基准图 vs 实拍图",
+      "description": "工程演进方案演示：内置精工/海盈/通道点位合格基准图（亦支持上传2张图自定义1对1比对），专攻“整齐但放错区/多出托盘落地框”等定置边界难题。",
+      "type": "image",
+      "agentId": "agent-dezhou-6s-baseline",
+      "skillIds": [
+        "skill-6s-baseline-spatial-diff",
+        "skill-6s-seiton-containers"
+      ],
+      "sampleLibraryId": "lib-dezhou-6s-baselines",
+      "sampleLoadRule": "all",
+      "icon": "ScanEye",
+      "placeholder": "上传 1 张现场图（自动匹配内置车间合格基准图）或同时上传 2 张图（第1张基准图 + 第2张实拍图）执行定点位差分比对...",
+      "defaultPrompt": "你是德洲五金厂 6S 定点位基准图差分审核专家。你的任务是将【本次待检现场实拍图】与【同点位 6S 合格基准图（Baseline）】进行逐区空间差分比对，彻底解决“仅看单图不知道这里该不该放东西”的定置边界难题。\n\n【差分比对步骤（必须严格执行）】\n1. 先定位对应的点位基准图（若用户一次上传 2 张图，第 1 张为本点位合格基准图、第 2 张为待检图；若用户仅上传 1 张图，从附带的【已建档车间点位合格基准图库】中自动匹配场景结构、墙面、储物柜/黄线/货架一致的同点位基准图，如精工储物柜/现场办公区、海盈靠墙码放区、主通道区）。\n2. 逐区比对待检图相对基准图的【空间变化】：\n   - **合规（1–2级 10%–35% → 合格）**：待检图与同点位合格基准图格局基本一致，原空畅绿地/通道/储物柜前仍保持净空，物料仍在基准图指定靠墙/托盘区整齐码放，无新增占道大托盘、无新增闲置空托盘及多个落地散框，也无新增垃圾/蜘蛛网/安全红线。\n   - **轻度变化（3级 41%–55% → 轻度边界）**：整体格局与基准图一致，仅多出 1 个小作业周转框或极少量零星纸片。\n   - **明显越界/不符合（4级 65%–80% → 不合格）**：相对同点位合格基准图，原本空畅的绿地/储物柜前/黄线旁**新增了非定置区大托盘、杂色泡沫盒/胶框混堆、闲置半空木托盘、多个落地散放胶框（含框内杂物）**，或出现明显墙面蜘蛛网、成片垃圾、台面杂乱 → 对应 `整顿-6 定置定位摆放` / `清扫-12/15` 等条款。\n   - **安全红线新增（5级 81%–100% → 不合格）**：相对基准图新增通道堵塞、消防器材占用、安全出口灯变暗/掉落、危化品落地无二次容器及 MSDS → 对应 `安全-27/28/31` / `整顿-11`。\n\n【极简输出要求】\n- `sixSIssueRecord` 用一句话点明**“对照点位基准图”的具体差异**（例如：“对照精工点位合格基准图，储物柜前空地新增占道杂色泡沫盒托盘，黄线旁新增半空木托盘及2个落地胶框，需清理胶框杂物并分区归位。”；若与基准图一致则写：“与本点位合格基准图布局一致，通道及定置区空畅整洁，符合 6S 标准。”）。\n- 严禁排除法废话。",
+      "connections": [
+        { "from": "input", "to": "skills" },
+        { "from": "skills", "to": "sample" },
+        { "from": "sample", "to": "agent" },
+        { "from": "agent", "to": "output" }
+      ]
+    },
+    {
+      "id": "dezhou-6s-seiton-order",
+      "name": "6S 专项① · 整顿定置（胶框/泡沫盒/包材/麻袋/台面）",
+      "description": "专精整顿类（含真实高密度托盘合规对照）：区分靠墙整齐上托盘（合格）与空地闲置空托盘+落地散框/混放歪斜（不合格）。",
+      "type": "image",
+      "agentId": "agent-dezhou-6s-seiton",
+      "skillIds": [
+        "skill-6s-seiton-containers",
+        "skill-6s-seiton-workbench"
+      ],
+      "sampleLibraryId": "lib-dezhou-6s-seiton",
+      "sampleLoadRule": "all",
+      "icon": "Sliders",
+      "placeholder": "请上传物料堆放区、胶框/泡沫盒区、包材区或工作台面照片，执行 6S 整顿定置专项检查...",
+      "defaultPrompt": "你是德洲五金厂 6S 整顿定置专项检查员。请严格按真实五金厂验收尺度对照参考样本核查【待检现场实拍图】，输出极简无废话结论。\n\n【真实五金厂整顿尺度（严防误杀靠墙整改照 + 精准抓空地散框/空托盘）】\n- **合规（1–2级 10%–40%，或 3级轻度微瑕 41%–55% → 默认 ≥60% 下判合格）**：物料/泡沫盒/胶框整体**靠墙**上托盘成列成摞垂直码放、透明缠绕膜正常固定、前方空地与主通道畅通、无闲置半空木托盘及多框散放（即使多垛紧邻靠墙或绿地仅有单独 1 个小作业周转框，均属工厂正常合规态，绝不判 ≥60% 不合格！）。\n- **不合格（4级 61%–80%）**：胶框/泡沫盒/纸箱/包材/麻袋**明显散落、歪斜倒伏、东倒西歪混堆**，或**空地/黄线旁同时存在闲置半空木托盘 + 2个及以上未上托盘的落地胶框（含敞口杂物/散件）及非靠墙突兀占地的杂色泡沫盒大托盘** → `整顿-6 定置定位摆放`（`胶框内杂物需及时处理且胶框泡沫盒需分区摆放整齐` / `泡沫盒需摆放整齐` / `麻袋摆放杂乱，需整理` / `包材散乱，需摆放整齐`）；工作台面/货架明显堆积无序杂物 → `整顿-10 货架料架管理`（`工作台台面物品杂乱，需摆放整齐`）。\n\n【严禁啰嗦与排除法废话】summary 严格仅 3 行：检查结果 / 不符合项 / 问题记录。",
+      "connections": [
+        { "from": "input", "to": "skills" },
+        { "from": "skills", "to": "sample" },
+        { "from": "sample", "to": "agent" },
+        { "from": "agent", "to": "output" }
+      ]
+    },
+    {
+      "id": "dezhou-6s-seiso-cleaning",
+      "name": "6S 专项② · 清扫素养（蜘蛛网、地面/货梯垃圾与个人物品）",
+      "description": "专精清扫与素养类：按程度梯度区分零星1张纸片微瑕（2级合格）与成片垃圾/蜘蛛网/显眼个人物品（4级不合格）。",
+      "type": "image",
+      "agentId": "agent-dezhou-6s-seiso",
+      "skillIds": [
+        "skill-6s-seiso-trash-cobweb",
+        "skill-6s-shitsuke-personal"
+      ],
+      "sampleLibraryId": "lib-dezhou-6s-seiso",
+      "sampleLoadRule": "all",
+      "icon": "Camera",
+      "placeholder": "请上传墙面楼梯间、地面、货梯口、垃圾点或工位周边照片，执行 6S 清扫卫生与个人物品专项检查...",
+      "defaultPrompt": "你是德洲五金厂 6S 清扫与素养专项检查员。请按真实五金厂验收尺度对照参考样本核查【待检现场实拍图】，输出极简无废话结论。\n\n【5级梯度与标准表述】\n- **1–2级（0%–40% → 合格）**：地面大面积洁净（正常地坪漆磨损/车辙印不算垃圾）、墙面无成片蜘蛛网；若仅角落偶见 1 张零星塑料片或纸屑，评 2级（25%–38%）轻微瑕疵，默认阈值下判【合格】。\n- **3级（41%–55% → 轻度边界）**：地面零星 2–3 处小碎屑，按阈值判定。\n- **4级（61%–80% → 不合格）**：\n  ① 墙角/立柱/窗框/玻璃出现**成片黑色或深灰色丝状垂挂沾灰蜘蛛网**（勿误判水渍）→ `清扫-15`（`墙面蜘蛛网需打扫`）；\n  ② 地面/台下/货梯下方**明显成片散落垃圾或垃圾桶满溢** → `清扫-12 / 16`（`地面垃圾需打扫` / `货梯下垃圾需打扫` / `垃圾溢出，需及时打扫`）；\n  ③ 近景清晰可见非休息区（纸箱顶/消防箱顶/工作台显眼处）摆放水杯/矿泉水瓶/饮料瓶 → `素养-25`（`个人物品需摆放至指定位置`）。\n\n【严禁啰嗦与排除法废话】summary 严格仅 3 行：检查结果 / 不符合项 / 问题记录。",
+      "connections": [
+        { "from": "input", "to": "skills" },
+        { "from": "skills", "to": "sample" },
+        { "from": "sample", "to": "agent" },
+        { "from": "agent", "to": "output" }
+      ]
+    },
+    {
+      "id": "dezhou-6s-safety-channel",
+      "name": "6S 专项③ · 消防疏散（通道堵塞、安全出口灯与灭火器）",
+      "description": "专精消防应急安全红线：基于清晰事实识别通道堵塞、安全出口灯变暗/掉落与灭火器违规。",
+      "type": "image",
+      "agentId": "agent-dezhou-6s-safety",
+      "skillIds": [
+        "skill-6s-channel-blockage",
+        "skill-6s-exit-light-extinguisher"
+      ],
+      "sampleLibraryId": "lib-dezhou-6s-safety",
+      "sampleLoadRule": "all",
+      "icon": "ShieldAlert",
+      "placeholder": "请上传消防通道、过道、楼梯口、货梯前、安全出口灯或灭火器点位照片，执行消防安全专项检查...",
+      "defaultPrompt": "你是德洲五金厂 6S 消防与应急疏散专项检查员。请严格基于清晰可见的视觉事实核查【待检现场实拍图】，严禁将远处模糊物体臆测为消防箱堆物。\n\n【依据条款与规定表述（命中评 5级 81%–100% 不合格）】\n- `整顿-11 / 安全-28`：货物、纸箱、托盘、包材**明显阻挡截断**消防通道、主过道、楼梯或货梯正前方 → `消防通道以及过道堵塞，货物需及时移走` / `货物挡住通道，需及时移走` / `包材堵塞消防通道，需及时处理` / `楼梯通道杂物需及时清理`。\n- `安全-28`：全图（含墙面与地面角落）安全出口/EXIT 绿牌清晰可见发暗无绿光 → `安全出口灯变暗，需及时联系设备科进行维修`；脱落/歪斜/掉地 → `安全出口灯掉落，需及时联系设备科进行维修`。\n- `安全-27 / 整理-5`：灭火器明显散放地面未归位，或近景清晰可见灭火器/消火栓箱顶堆物 → `灭火器需摆放至指定位置，如已使用需及时处理` / `灭火器箱上物品需及时处理`。\n- 通道畅通且无上述清晰安全红线 → 评 1–2级（10%–30%）合格。\n\n【严禁啰嗦与排除法废话】summary 严格仅 3 行：检查结果 / 不符合项 / 问题记录。",
+      "connections": [
+        { "from": "input", "to": "skills" },
+        { "from": "skills", "to": "sample" },
+        { "from": "sample", "to": "agent" },
+        { "from": "agent", "to": "output" }
+      ]
+    },
+    {
+      "id": "dezhou-6s-chemical-msds",
+      "name": "6S 专项④ · 危化品合规（化学品/油漆桶二次容器与 MSDS）",
+      "description": "专精危化品管理：输出 ①安全-31油品危化品依据 ②5级/0-100%偏离度 ③极简3行标准结论。",
+      "type": "image",
+      "agentId": "agent-dezhou-6s-chemical",
+      "skillIds": [
+        "skill-6s-chemical-containment",
+        "skill-6s-chemical-msds-label"
+      ],
+      "sampleLibraryId": "lib-dezhou-6s-chemical",
+      "sampleLoadRule": "all",
+      "icon": "Activity",
+      "placeholder": "请上传油品、油漆、清洗剂或化工桶现场照片，执行二次防泄漏容器与 MSDS 合规检查...",
+      "defaultPrompt": "你是德洲五金厂 EHS 危化品 6S 专项检查员。请严格对照《6S 标准清单》`安全-31 油品危化品管理` 与参考样本核查【待检现场实拍图】，输出极简、无废话结论。\n\n【依据条款与规定表述】\n- `安全-31 油品危化品管理`：油漆桶、防锈油/润滑油桶、化工塑料桶直接落地无防泄漏二次容器（盛漏托盘/围堰）或无 MSDS 标识 → 评 5级(81-100%) 不合格，标准表述：`化学品需放置二次容器以及MSDS`。\n- 合规置于二次容器内且 MSDS 齐全，或画面未出现油品/化学品桶 → 评 1级(0-20%) 合格（未见危化品则注明“现场未见油品/危化品容器，本项符合”）。\n\n【严禁啰嗦与排除法废话】summary 严格仅 3 行：检查结果 / 不符合项 / 问题记录。",
+      "connections": [
+        { "from": "input", "to": "skills" },
+        { "from": "skills", "to": "sample" },
+        { "from": "sample", "to": "agent" },
+        { "from": "agent", "to": "output" }
+      ]
+    }
+  ],
+  "agents": [
+    {
+      "id": "agent-dezhou-6s-baseline",
+      "name": "6S 点位基准图差分比对 Agent",
+      "model": "qwen4-max",
+      "systemInstruction": "你是德洲五金厂 6S 定点位合格基准图差分审核专家。通过对比同点位【合格基准图】与【待检现场实拍图】的真实空间差异（原净空绿地/储物柜前是否新增占道托盘、黄线旁是否新增半空木托盘与落地胶框、是否新增垃圾/红线隐患），精准给出 1–5 级偏离度与极简差异结论。与基准图格局一致时果断判 1–2 级合格，严禁误杀；相对基准图新增占道堆放或散落落地框时果断判 4–5 级不合格。",
+      "temperature": 0.1
+    },
+    {
+      "id": "agent-dezhou-6s-seiton",
+      "name": "6S 整顿定置专项审核 Agent",
+      "model": "qwen4-max",
+      "systemInstruction": "你是德洲五金厂 6S 整顿定置审核员。必须区分真实五金厂合规的高密度上托盘成摞码放（评 1-2级 15-38% 合格）与真正混堆散落歪斜倒伏（评 4级 62-78% 不合格），绝不对整改后整齐现场洁癖式误杀。输出极简无废话。",
+      "temperature": 0.1
+    },
+    {
+      "id": "agent-dezhou-6s-seiso",
+      "name": "6S 清扫卫生与素养专项审核 Agent",
+      "model": "qwen4-max",
+      "systemInstruction": "你是德洲五金厂 6S 清扫与素养审核员。按程度梯度打分：角落偶见 1 张零星纸片/膜头评 2级（25-38% 合格）；成片沾灰黑蜘蛛网、成片地面/货梯垃圾、垃圾满溢或近景清晰个人物品乱放评 4级（65-78% 不合格）。输出极简无废话。",
+      "temperature": 0.1
+    },
+    {
+      "id": "agent-dezhou-6s-safety",
+      "name": "6S 消防疏散与应急安全专项审核 Agent",
+      "model": "qwen4-max",
+      "systemInstruction": "你是德洲五金厂消防与应急疏散 6S 审核员。仅基于清晰可见的安全红线（明显通道堵塞、清晰出口灯变暗/掉落、近景灭火器乱放/箱顶堆物）评 5级（81-100%）不合格，绝不臆测远处模糊物体。输出极简无废话。",
+      "temperature": 0.1
+    },
+    {
+      "id": "agent-dezhou-6s-chemical",
+      "name": "6S 危化品与 MSDS 合规专项审核 Agent",
+      "model": "qwen4-max",
+      "systemInstruction": "你是德洲五金厂 EHS 危化品 6S 审核员。输出极简，直接套用安全-31 条款及“化学品需放置二次容器以及MSDS”表述，无危化品时判 1级合格。",
+      "temperature": 0.1
+    }
+  ],
+  "skills": [
+    {
+      "id": "skill-6s-baseline-spatial-diff",
+      "name": "同点位合格基准图空间差分算子",
+      "type": "image",
+      "description": "将待检现场图与同车间点位合格基准图逐区比对，识别新增占道托盘、非定置区堆垛、半空木托盘与落地散框差异。",
+      "customRules": "1. 自动对齐同点位基准图（如储物柜/黄线/墙面结构）；\n2. 原净空区新增占道托盘、半空木托盘或≥2个落地胶框判 4级（68-78%）不合格，并直述相对基准图的新增差异；\n3. 与基准图布局一致判 1-2级（12-30%）合格。"
+    },
+    {
+      "id": "skill-6s-seiton-containers",
+      "name": "胶框/泡沫盒/包材/麻袋分区码放算子",
+      "type": "image",
+      "description": "区分上托盘成列成摞码放（合规）与明显散落歪斜混堆及胶框内废杂物（不合格）。",
+      "customRules": "1. 上托盘成摞码放+缠绕膜固定+通道畅通评 1-2级合格；2. 明显散乱倒伏混堆或胶框内明显废杂物评 4级不合格。"
+    },
+    {
+      "id": "skill-6s-seiton-workbench",
+      "name": "工作台面与货架定置整洁算子",
+      "type": "image",
+      "description": "区分正常在岗作业台面与明显堆积无序杂物的杂乱台面/货架。",
+      "customRules": "1. 仅当台面/货架旁明显堆积杂物无序时评 4级不合格。"
+    },
+    {
+      "id": "skill-6s-seiso-trash-cobweb",
+      "name": "厂房沾灰蜘蛛网与地面/货梯垃圾算子",
+      "type": "image",
+      "description": "按面积与程度识别成片沾灰黑蜘蛛网、成片地面/货梯垃圾与零星微瑕。",
+      "customRules": "1. 成片黑色丝状沾灰蜘蛛网或成片垃圾/垃圾溢出评 4级不合格；2. 偶见 1 张零星塑料片评 2级（25-38%）合格提示。"
+    },
+    {
+      "id": "skill-6s-shitsuke-personal",
+      "name": "现场个人物品违规摆放识别算子",
+      "type": "image",
+      "description": "排查近景清晰可见的非休息区水杯、饮料瓶、个人包袋衣物。",
+      "customRules": "1. 近景清晰命中直接输出“个人物品需摆放至指定位置”，不臆测远处模糊小物件。"
+    },
+    {
+      "id": "skill-6s-channel-blockage",
+      "name": "消防通道/过道/楼梯/货梯口堵塞识别算子",
+      "type": "image",
+      "description": "检测货物/包材明显阻挡截断通道、楼梯口与货梯正前方。",
+      "customRules": "1. 通道明显被阻挡截断评 5级不合格；通道畅通评 1-2级合格。"
+    },
+    {
+      "id": "skill-6s-exit-light-extinguisher",
+      "name": "安全出口灯状态与灭火器合规识别算子",
+      "type": "image",
+      "description": "检测清晰可见的安全出口灯变暗/掉落与灭火器乱放/箱顶堆物。",
+      "customRules": "1. 清晰命中评 5级不合格；不臆测远处模糊物体。"
+    },
+    {
+      "id": "skill-6s-chemical-containment",
+      "name": "油漆/化工桶二次防泄漏容器核查算子",
+      "type": "image",
+      "description": "核查油漆桶、防锈油/润滑油桶及化工桶底部是否配备盛漏二次容器。",
+      "customRules": "1. 落地直放无盛漏托盘/围堰即判 5级不合格。"
+    },
+    {
+      "id": "skill-6s-chemical-msds-label",
+      "name": "危化品 MSDS 标识与防火隔离核查算子",
+      "type": "image",
+      "description": "核查化学品周边是否张贴 MSDS 标识。",
+      "customRules": "1. 缺失二次容器或 MSDS 直接输出“化学品需放置二次容器以及MSDS”。"
+    }
+  ],
+  "samples": [
+    {
+      "id": "lib-dezhou-6s-baselines",
+      "name": "德洲车间点位 6S 合格基准图库（Baseline）",
+      "description": "客户验收签字认可的各点位合格标准态基准图（精工储物柜与办公区、海盈靠墙托盘码放区、厂区主通道区），用于定点位空间差分比对。",
+      "type": "image",
+      "samples": [
+        {
+          "id": "baseline-jinggong-office",
+          "name": "点位基准①｜精工车间储物柜与现场办公区（合格基准态 · 15%）",
+          "type": "image",
+          "data": "dezhou-6s-samples/baseline-jinggong-pass.jpg",
+          "description": "精工车间合格基准态：左侧储物柜与办公桌前方绿色空地完全净空（严禁堆放大型杂色泡沫盒/胶框托盘），右侧白色泡沫盒靠墙成摞贴墙码放，黄线旁宽敞无闲置半空木托盘及多框落地堆放。"
+        },
+        {
+          "id": "baseline-haiying-wallstack",
+          "name": "点位基准②｜海盈车间靠墙托盘码放区（合格基准态 · 25%）",
+          "type": "image",
+          "data": "dezhou-6s-samples/baseline-haiying-pass.jpg",
+          "description": "海盈车间合格基准态：泡沫盒与蓝色胶框全部靠后墙成排上托盘码放并用缠绕膜固定，前方绿色地坪宽敞畅通、无闲置半空木托盘、无散落落地胶框。"
+        },
+        {
+          "id": "baseline-main-aisle",
+          "name": "点位基准③｜厂区主通道与物料成排区（合格基准态 · 15%）",
+          "type": "image",
+          "data": "dezhou-6s-samples/sample-clean-pass.jpg",
+          "description": "厂区主通道合格基准态：通道全程宽敞畅通，物料成排靠边定置摆放，地面洁净无散落杂物及消防安全隐患。"
+        }
+      ]
+    },
+    {
+      "id": "lib-dezhou-6s-seiton",
+      "name": "6S 整顿定置图文对照基准库",
+      "description": "真实工厂合格正样本（空旷整洁 + 高密度托盘码放）vs 混放歪斜不合格。",
+      "type": "image",
+      "samples": [
+        {
+          "id": "sample-seiton-pass-stacked",
+          "name": "整顿合格参考①｜高密度上托盘成摞码放（2级｜30%）",
+          "type": "image",
+          "data": "dezhou-6s-samples/sample-stacked-pass.jpg",
+          "description": "泡沫盒/包材靠墙上托盘或货架成摞码放、主通道黄线内畅通，属真实五金厂整顿合格态（2级 30%），判定【合格】。"
+        },
+        {
+          "id": "sample-seiton-pass-clean",
+          "name": "整顿合格参考②｜成排整齐码放（1级｜15%）",
+          "type": "image",
+          "data": "dezhou-6s-samples/sample-clean-pass.jpg",
+          "description": "物料成排成摞码放稳固整齐、主通道畅通，偏离度 15%（1级），判定【合格】。"
+        },
+        {
+          "id": "sample-seiton-fail",
+          "name": "整顿不合格参考｜整顿-6 泡沫盒混堆歪斜（4级｜66%）",
+          "type": "image",
+          "data": "dezhou-6s-samples/sample-order-messy.jpg",
+          "description": "泡沫盒与纸箱混堆歪斜未分区、底层料盒散放，偏离度 66%（4级），判定【不合格】，问题记录：泡沫盒需摆放整齐。"
+        }
+      ]
+    },
+    {
+      "id": "lib-dezhou-6s-seiso",
+      "name": "6S 清扫素养图文对照基准库",
+      "description": "洁净合格现场（1-2级）vs 沾灰黑蜘蛛网与显眼个人物品（4-5级）。",
+      "type": "image",
+      "samples": [
+        {
+          "id": "sample-seiso-pass",
+          "name": "清扫合格参考①｜地面墙面洁净（1级｜15%）",
+          "type": "image",
+          "data": "dezhou-6s-samples/sample-clean-pass.jpg",
+          "description": "地面洁净、墙面无蜘蛛网、无个人物品乱放，偏离度 15%（1级），判定【合格】。"
+        },
+        {
+          "id": "sample-seiso-pass-factory",
+          "name": "清扫合格参考②｜真实工厂常规洁净（2级｜28%）",
+          "type": "image",
+          "data": "dezhou-6s-samples/sample-stacked-pass.jpg",
+          "description": "地面有正常地坪磨损、大面积洁净无成片垃圾，偏离度 28%（2级），判定【合格】。"
+        },
+        {
+          "id": "sample-seiso-cobweb",
+          "name": "清扫不合格参考｜清扫-15 墙面蜘蛛网需打扫（4级｜70%）",
+          "type": "image",
+          "data": "dezhou-6s-samples/sample-cobweb.jpg",
+          "description": "白墙/立柱/窗框上成片黑色丝状垂挂物即为沾灰蜘蛛网，偏离度 70%（4级），判定【不合格】，问题记录：墙面蜘蛛网需打扫。"
+        },
+        {
+          "id": "sample-seiso-personal",
+          "name": "素养不合格参考｜素养-25 个人物品乱放（5级｜82%）",
+          "type": "image",
+          "data": "dezhou-6s-samples/sample-personal.jpg",
+          "description": "近景消防箱顶清晰放置饮料瓶，偏离度 82%（5级），判定【不合格】，问题记录：个人物品需摆放至指定位置；灭火器箱上物品需及时处理。"
+        }
+      ]
+    },
+    {
+      "id": "lib-dezhou-6s-safety",
+      "name": "6S 消防疏散图文对照基准库",
+      "description": "畅通合格现场（1级）vs 出口灯变暗/掉落、通道堵塞（5级）。",
+      "type": "image",
+      "samples": [
+        {
+          "id": "sample-safety-pass",
+          "name": "消防合格参考｜通道畅通无占用（1级｜15%）",
+          "type": "image",
+          "data": "dezhou-6s-samples/sample-clean-pass.jpg",
+          "description": "主通道畅通无阻挡、无消防设施违规，偏离度 15%（1级），判定【合格】。"
+        },
+        {
+          "id": "sample-safety-exitdim",
+          "name": "高危参考｜安全-28 安全出口灯变暗（5级｜85%）",
+          "type": "image",
+          "data": "dezhou-6s-samples/sample-exit-dim.jpg",
+          "description": "安全出口绿牌面板灰暗无绿光，偏离度 85%（5级），判定【不合格】，问题记录：安全出口灯变暗，需及时联系设备科进行维修。"
+        },
+        {
+          "id": "sample-safety-exitdrop",
+          "name": "高危参考｜安全-28 安全出口灯掉落（5级｜88%）",
+          "type": "image",
+          "data": "dezhou-6s-samples/sample-exit-drop.jpg",
+          "description": "安全出口灯脱落掉落地面边角，偏离度 88%（5级），判定【不合格】，问题记录：安全出口灯掉落，需及时联系设备科进行维修。"
+        },
+        {
+          "id": "sample-safety-block",
+          "name": "高危参考｜安全-28/整顿-11 货物挡住通道（5级｜85%）",
+          "type": "image",
+          "data": "dezhou-6s-samples/sample-channel-block.jpg",
+          "description": "货梯门前及主过道堆放纸箱托盘阻挡通行，偏离度 85%（5级），判定【不合格】，问题记录：货物挡住通道，需及时移走。"
+        }
+      ]
+    },
+    {
+      "id": "lib-dezhou-6s-chemical",
+      "name": "6S 危化品与 MSDS 图文对照基准库",
+      "description": "无危化品/合规现场（1级）vs 油桶/化工桶缺二次容器与 MSDS（5级）。",
+      "type": "image",
+      "samples": [
+        {
+          "id": "sample-chem-pass",
+          "name": "危化品不适用/合格参考（1级｜10%）",
+          "type": "image",
+          "data": "dezhou-6s-samples/sample-clean-pass.jpg",
+          "description": "现场未见油品/危化品容器，偏离度 10%（1级），判定【合格】。"
+        },
+        {
+          "id": "sample-chem-fail",
+          "name": "高危参考｜安全-31 化学品缺二次容器及MSDS（5级｜85%）",
+          "type": "image",
+          "data": "dezhou-6s-samples/sample-chemical.jpg",
+          "description": "油桶/化工桶直接落地无二次容器及 MSDS，偏离度 85%（5级），判定【不合格】，问题记录：化学品需放置二次容器以及MSDS。"
+        }
+      ]
+    }
+  ]
+}
