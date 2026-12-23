@@ -361,3 +361,20 @@ export function localizeSixSGradeLabel(lang: AppLanguage, grade: number, fallbac
       return fallback;
   }
 }
+
+export function localizeTemplateCategory(lang: AppLanguage, category: string): string {
+  const trimmed = (category || "").trim();
+  if (lang !== "en") return trimmed;
+  switch (trimmed) {
+    case "6S 现场巡检":
+      return "6S Inspection";
+    case "工业设备巡检":
+      return "Equipment Patrol";
+    case "安全与通用视觉":
+      return "Safety & Vision";
+    case "其他自定义":
+      return "Custom";
+    default:
+      return trimmed;
+  }
+}

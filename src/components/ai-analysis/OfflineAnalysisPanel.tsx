@@ -326,19 +326,10 @@ export const OfflineAnalysisPanel: React.FC<OfflineAnalysisPanelProps> = ({
 
   return (
     <div className={isDesktopLayout ? "h-full flex flex-col space-y-5" : "flex-1 min-h-0 flex flex-col justify-between gap-2.5 text-xs"}>
-      {/* Header Toolbar: Desktop Web 保留原版标题+说明+大圆角切换，Pad 保持紧凑单行工具栏 */}
+      {/* Header Toolbar: Desktop Web 与实时分析统一左侧切换按钮，右侧展示素材提示与计数；Pad 保持紧凑单行工具栏 */}
       {isDesktopLayout ? (
         <div className="flex flex-col gap-4 md:flex-row md:items-center md:justify-between border-b border-slate-800/50 pb-4 shrink-0">
-          <div>
-            <h2 className="text-base font-bold text-slate-100 flex items-center gap-2">
-              <BrainCircuit className="h-4 w-4 text-blue-400" />
-              {tr("AI 分析素材准备", "AI Analysis Media Prep")}
-            </h2>
-            <p className="mt-1 text-xs leading-relaxed text-slate-400">
-              {tr("切换离线分析或实时分析模式，准备待分析的音视频素材或监控流。", "Switch between offline and live analysis to prepare media files or camera streams.")}
-            </p>
-          </div>
-          <div className="flex flex-wrap items-center gap-3">
+          <div className="flex flex-wrap items-center justify-between w-full gap-3">
             <div className="flex items-center gap-2 rounded-2xl border border-slate-800 bg-slate-950/60 p-1">
               <button
                 type="button"
@@ -368,6 +359,21 @@ export const OfflineAnalysisPanel: React.FC<OfflineAnalysisPanelProps> = ({
                   {tr("实时分析", "Live Analysis")}
                 </span>
               </button>
+            </div>
+
+            <div className="flex items-center gap-3">
+              <div className="hidden xl:flex items-center gap-1.5 text-xs text-slate-400">
+                <BrainCircuit className="h-3.5 w-3.5 text-blue-400 shrink-0" />
+                <span>{tr("支持图片、视频、音频及文档素材", "Supports images, video, audio & docs")}</span>
+              </div>
+              <div className="flex items-center gap-2 rounded-2xl border border-slate-800 bg-slate-950/60 px-3 py-1.5">
+                <span className="text-[10px] font-bold uppercase tracking-wider text-slate-400">
+                  {tr("已载入素材", "Loaded Assets")}
+                </span>
+                <span className="font-mono text-xs font-black text-blue-400 tabular-nums">
+                  {assets.length}
+                </span>
+              </div>
             </div>
           </div>
         </div>

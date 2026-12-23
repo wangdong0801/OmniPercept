@@ -664,43 +664,28 @@ export const HistoryArchivePage: React.FC<HistoryArchivePageProps> = ({
 
   return (
     <div className="h-full w-full flex flex-col gap-3 overflow-hidden select-none">
-      {/* 精简清爽的顶部工具栏（单行紧凑，高级筛选收纳至浮层） */}
-      <div className="shrink-0 rounded-2xl border border-slate-800/90 bg-[#111827] px-3.5 py-2.5 shadow-lg space-y-2">
-        <div className="flex flex-wrap items-center justify-between gap-2.5">
-          {/* 左：标题 + 简洁分段筛选 */}
-          <div className="flex flex-wrap items-center gap-2.5">
-            <div className="flex items-center gap-2">
-              <div className="flex h-7 w-7 items-center justify-center rounded-lg bg-blue-600/15 border border-blue-500/30 text-blue-400">
-                <Archive className="h-4 w-4" />
-              </div>
-              <div className="flex items-baseline gap-2">
-                <h2 className="text-xs font-extrabold text-slate-100">{tr("历史归档", "History Archive")}</h2>
-                <span className="text-[10.5px] font-mono text-slate-500">
-                  {filteredRecords.length}/{kpiStats.total} {tr("条", "items")} · {kpiStats.storageLabel}
-                </span>
-                {isTranslatingCards && (
-                  <span className="inline-flex items-center gap-1 rounded-full border border-blue-500/30 bg-blue-500/10 px-2 py-0.5 text-[10px] font-semibold text-blue-300">
-                    <Loader2 className="h-2.5 w-2.5 animate-spin" />
-                    {tr("翻译同步中...", "Translating...")}
-                  </span>
-                )}
-              </div>
-            </div>
-
-            <div className="flex items-center rounded-lg border border-slate-800 bg-slate-950/70 p-0.5 text-[11px] font-semibold">
+      {/* 精简清爽的顶部工具栏（去掉与顶栏重复的标题，全行统一 h-8 高度） */}
+      <div className="shrink-0 rounded-2xl border border-slate-800/90 bg-[#111827] px-3 py-2 shadow-lg space-y-2">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          {/* 左：核心状态分段筛选 + 轻量统计胶囊 */}
+          <div className="flex flex-wrap items-center gap-2 min-w-0">
+            <div className="flex items-center h-8 rounded-lg border border-slate-800 bg-slate-950/70 p-0.5 text-[11px] font-semibold">
               <button
                 type="button"
                 onClick={() => {
                   setOutcomeFilter("all");
                   setReviewFilter("all");
                 }}
-                className={`px-2.5 py-1 rounded-md transition-all cursor-pointer ${
+                className={`h-full px-2.5 rounded-md flex items-center gap-1.5 transition-all cursor-pointer ${
                   outcomeFilter === "all" && reviewFilter === "all"
                     ? "bg-blue-600 text-white shadow-xs"
                     : "text-slate-400 hover:text-slate-200"
                 }`}
               >
-                {tr("全部", "All")} {kpiStats.total}
+                <span>{tr("全部", "All")}</span>
+                <span className={`font-mono text-[10px] tabular-nums ${outcomeFilter === "all" && reviewFilter === "all" ? "text-blue-100" : "text-slate-500"}`}>
+                  {kpiStats.total}
+                </span>
               </button>
               <button
                 type="button"
@@ -708,13 +693,16 @@ export const HistoryArchivePage: React.FC<HistoryArchivePageProps> = ({
                   setReviewFilter("all");
                   setOutcomeFilter("fail");
                 }}
-                className={`px-2.5 py-1 rounded-md transition-all cursor-pointer ${
+                className={`h-full px-2.5 rounded-md flex items-center gap-1.5 transition-all cursor-pointer ${
                   outcomeFilter === "fail"
                     ? "bg-red-600/85 text-white shadow-xs"
                     : "text-slate-400 hover:text-red-300"
                 }`}
               >
-                {tr("不合格", "Fail")} {kpiStats.alertCount}
+                <span>{tr("不合格", "Fail")}</span>
+                <span className={`font-mono text-[10px] tabular-nums ${outcomeFilter === "fail" ? "text-red-100" : "text-slate-500"}`}>
+                  {kpiStats.alertCount}
+                </span>
               </button>
               <button
                 type="button"
@@ -722,13 +710,16 @@ export const HistoryArchivePage: React.FC<HistoryArchivePageProps> = ({
                   setReviewFilter("all");
                   setOutcomeFilter("pass");
                 }}
-                className={`px-2.5 py-1 rounded-md transition-all cursor-pointer ${
+                className={`h-full px-2.5 rounded-md flex items-center gap-1.5 transition-all cursor-pointer ${
                   outcomeFilter === "pass"
                     ? "bg-emerald-600/85 text-white shadow-xs"
                     : "text-slate-400 hover:text-emerald-300"
                 }`}
               >
-                {tr("合格", "Pass")} {kpiStats.passCount}
+                <span>{tr("合格", "Pass")}</span>
+                <span className={`font-mono text-[10px] tabular-nums ${outcomeFilter === "pass" ? "text-emerald-100" : "text-slate-500"}`}>
+                  {kpiStats.passCount}
+                </span>
               </button>
               <button
                 type="button"
@@ -736,20 +727,42 @@ export const HistoryArchivePage: React.FC<HistoryArchivePageProps> = ({
                   setOutcomeFilter("all");
                   setReviewFilter("pending");
                 }}
-                className={`px-2.5 py-1 rounded-md transition-all cursor-pointer ${
+                className={`h-full px-2.5 rounded-md flex items-center gap-1.5 transition-all cursor-pointer ${
                   reviewFilter === "pending" && outcomeFilter === "all"
                     ? "bg-amber-600/85 text-white shadow-xs"
                     : "text-slate-400 hover:text-amber-300"
                 }`}
               >
-                {tr("待复核", "Pending")} {kpiStats.pendingReviewCount}
+                <span>{tr("待复核", "Pending")}</span>
+                <span className={`font-mono text-[10px] tabular-nums ${reviewFilter === "pending" && outcomeFilter === "all" ? "text-amber-100" : "text-slate-500"}`}>
+                  {kpiStats.pendingReviewCount}
+                </span>
               </button>
             </div>
+
+            {hasAnyFilter && (
+              <button
+                type="button"
+                onClick={resetAllFilters}
+                className="h-8 px-2 rounded-lg border border-slate-800 bg-slate-900/70 hover:bg-slate-800 text-[10.5px] font-semibold text-blue-400 hover:text-blue-300 flex items-center gap-1 transition-colors cursor-pointer"
+                title={tr("重置所有筛选条件", "Reset all filters")}
+              >
+                <X className="h-3 w-3" />
+                <span>{tr("重置", "Reset")}</span>
+              </button>
+            )}
+
+            {isTranslatingCards && (
+              <span className="inline-flex items-center gap-1 rounded-full border border-blue-500/30 bg-blue-500/10 px-2 py-0.5 text-[10px] font-semibold text-blue-300">
+                <Loader2 className="h-2.5 w-2.5 animate-spin" />
+                {tr("翻译同步中...", "Translating...")}
+              </span>
+            )}
           </div>
 
           {/* 右：搜索 + 筛选浮层 + 批量 + 导出 */}
           <div className="flex flex-wrap items-center gap-2 flex-1 sm:flex-initial justify-end">
-            <div className="relative w-full sm:w-56 md:w-64">
+            <div className="relative w-full sm:w-56 md:w-64 lg:w-72">
               <Search className="absolute left-2.5 top-1/2 -translate-y-1/2 h-3.5 w-3.5 text-slate-500" />
               <input
                 type="text"
@@ -1211,14 +1224,8 @@ export const HistoryArchivePage: React.FC<HistoryArchivePageProps> = ({
                     <Clock className="h-2.5 w-2.5 text-slate-500" />
                     {formatFullTime(activeRecord.timestamp)}
                   </span>
-                  {activeRecord.modelName && (
-                    <span className="flex items-center gap-1 text-purple-300">
-                      <Brain className="h-2.5 w-2.5 text-purple-400" />
-                      {activeRecord.modelName}
-                    </span>
-                  )}
                   {activeRecord.durationMs ? (
-                    <span>{tr("耗时", "Time")} {formatDuration(activeRecord.durationMs)}</span>
+                    <span>{tr("AI分析耗时", "AI Analysis Time")} {formatDuration(activeRecord.durationMs)}</span>
                   ) : null}
                   {isTranslatingDetail && (
                     <span className="inline-flex items-center gap-1 text-blue-300 font-sans">

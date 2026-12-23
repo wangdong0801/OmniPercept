@@ -1,8 +1,67 @@
-import { AgentConfig, SkillConfig, SampleLibrary, AnalysisTemplate, Scenario } from "../types";
+import { AgentConfig, SkillConfig, SampleLibrary, AnalysisTemplate } from "../types";
 import dezhou6sSingleBundle from "../../dezhou-6s-template.json";
 import dezhou6sMultiBundle from "../../dezhou-6s-multi-templates.json";
 
 const DEZHOU_6S_SYNC_VERSION = "2026-12-21-v8";
+
+export const DEFAULT_TEMPLATE_CATEGORIES = [
+  "6S 现场巡检",
+  "工业设备巡检",
+  "安全与通用视觉",
+] as const;
+
+export const FALLBACK_TEMPLATE_CATEGORY = "其他自定义";
+
+export function inferTemplateCategory(template: { id?: string; name?: string; category?: string }): string {
+  const explicit = template.category?.trim();
+  if (explicit) return explicit;
+  const id = (template.id || "").toLowerCase();
+  const name = template.name || "";
+  if (id.startsWith("dezhou-6s-") || name.includes("6S")) {
+    return "6S 现场巡检";
+  }
+  if (
+    id.startsWith("gas-meter-") ||
+    id.startsWith("motor") ||
+    id.startsWith("cabinet-") ||
+    /燃气表|电机|配电柜/.test(name)
+  ) {
+    return "工业设备巡检";
+  }
+  if (
+    id === "scene-description" ||
+    id === "person-attribute-action" ||
+    id === "object-helmet-detection" ||
+    id.startsWith("factory-") ||
+    /安全帽|PPE|通道遮挡|场景全景|人物特征|物品识别/.test(name)
+  ) {
+    return "安全与通用视觉";
+  }
+  return FALLBACK_TEMPLATE_CATEGORY;
+}
+
+export function getOrderedTemplateCategories(
+  templates: Array<{ id?: string; name?: string; category?: string }>
+): string[] {
+  const countMap = new Map<string, number>();
+  templates.forEach((t) => {
+    const cat = inferTemplateCategory(t);
+    countMap.set(cat, (countMap.get(cat) || 0) + 1);
+  });
+  const result: string[] = [];
+  DEFAULT_TEMPLATE_CATEGORIES.forEach((cat) => {
+    if ((countMap.get(cat) || 0) > 0) result.push(cat);
+  });
+  for (const cat of countMap.keys()) {
+    if (!result.includes(cat) && cat !== FALLBACK_TEMPLATE_CATEGORY) {
+      result.push(cat);
+    }
+  }
+  if ((countMap.get(FALLBACK_TEMPLATE_CATEGORY) || 0) > 0) {
+    result.push(FALLBACK_TEMPLATE_CATEGORY);
+  }
+  return result;
+}
 
 const DEZHOU_6S_AGENTS: AgentConfig[] = [
   dezhou6sSingleBundle.agent as AgentConfig,
@@ -831,6 +890,15 @@ export function getStoredConfig() {
     templatesMigrated = true;
   }
 
+  // 自动补齐缺失的模板业务分类（向后兼容历史缓存与外部导入模板）
+  templates = templates.map((t) => {
+    if (!t.category || !t.category.trim()) {
+      templatesMigrated = true;
+      return { ...t, category: inferTemplateCategory(t) };
+    }
+    return t;
+  });
+
   // Migrate deprecated or high-demand models to stable alternatives
   let migrated = false;
   agents = agents.map((agent: any) => {
@@ -878,23 +946,4 @@ export function saveSampleLibraries(samples: SampleLibrary[]) {
 
 export function saveTemplates(templates: AnalysisTemplate[]) {
   localStorage.setItem("ultron_templates", JSON.stringify(templates));
-}
-
-// Map templates back to Scenario type for ScenarioSelector consumption
-export function templatesToScenarios(templates: AnalysisTemplate[]): Scenario[] {
-  return templates.map(t => ({
-    id: t.id,
-    name: t.name,
-    description: t.description,
-    icon: t.icon,
-    placeholder: t.placeholder,
-    type: t.type === "image" ? "image" : t.type === "audio" ? "audio" : "both",
-    defaultPrompt: t.defaultPrompt,
-    agentId: t.agentId,
-    skillIds: t.skillIds,
-    sampleLibraryId: t.sampleLibraryId,
-    sampleLoadRule: t.sampleLoadRule,
-    connections: t.connections,
-    nodes: t.nodes
-  }));
 }

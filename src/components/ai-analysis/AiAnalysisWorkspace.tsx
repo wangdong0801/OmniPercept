@@ -12,8 +12,8 @@ import {
   RecordingConfig,
   RecordingTask,
 } from "../../types";
-import { getStoredConfig } from "../../lib/configStore";
-import { useI18n } from "../../lib/i18n";
+import { getStoredConfig, inferTemplateCategory, getOrderedTemplateCategories } from "../../lib/configStore";
+import { useI18n, localizeTemplateCategory } from "../../lib/i18n";
 import { useAdaptiveLayout } from "../../lib/useAdaptiveLayout";
 import { OfflineAnalysisPanel } from "./OfflineAnalysisPanel";
 import { RealtimeAnalysisPanel, RealtimeAnalysisPanelHandle } from "./RealtimeAnalysisPanel";
@@ -56,9 +56,9 @@ const getPreferredTemplate = (templates: AgentTemplate[], mode: "offline" | "rea
 
 export interface AiAnalysisWorkspaceProps {
   aiMode?: "mock" | "local" | "gemini" | "qwen";
+  isVisible?: boolean;
   onActiveTaskChange?: (active: boolean) => void;
   onRealtimeStatusChange?: (status: RealtimeStatus) => void;
-  historyOpenTrigger?: number;
   onOpenFullArchive?: () => void;
   externalRestoreItem?: { item: AnalysisHistoryItem; nonce: number } | null;
   configVersion?: number;
@@ -66,9 +66,9 @@ export interface AiAnalysisWorkspaceProps {
 
 export const AiAnalysisWorkspace: React.FC<AiAnalysisWorkspaceProps> = ({
   aiMode = "qwen",
+  isVisible = true,
   onActiveTaskChange,
   onRealtimeStatusChange,
-  historyOpenTrigger = 0,
   onOpenFullArchive,
   externalRestoreItem = null,
   configVersion = 0,
@@ -123,6 +123,7 @@ export const AiAnalysisWorkspace: React.FC<AiAnalysisWorkspaceProps> = ({
         id: tmpl.id,
         name: tmpl.name,
         description: tmpl.description,
+        category: inferTemplateCategory(tmpl),
         agents: agent ? [agent.name] : [],
         videoLibraries: tmpl.type === "audio" ? (sampleLib ? [sampleLib.name] : []) : [],
         imageLibraries: tmpl.type === "image" ? (sampleLib ? [sampleLib.name] : []) : [],
@@ -166,6 +167,32 @@ export const AiAnalysisWorkspace: React.FC<AiAnalysisWorkspaceProps> = ({
   const [selectedTemplate, setSelectedTemplate] = useState<AgentTemplate>(() => {
     return getPreferredTemplate(dynamicTemplates, "realtime");
   });
+  const [selectedTemplateCategory, setSelectedTemplateCategory] = useState<string>("all");
+
+  const templateCategories = useMemo(
+    () => getOrderedTemplateCategories(dynamicTemplates),
+    [dynamicTemplates],
+  );
+
+  const templateCategoryCounts = useMemo(() => {
+    const map = new Map<string, number>();
+    dynamicTemplates.forEach((t) => {
+      const cat = inferTemplateCategory(t);
+      map.set(cat, (map.get(cat) || 0) + 1);
+    });
+    return map;
+  }, [dynamicTemplates]);
+
+  const filteredWorkspaceTemplates = useMemo(() => {
+    if (selectedTemplateCategory === "all") return dynamicTemplates;
+    return dynamicTemplates.filter((t) => inferTemplateCategory(t) === selectedTemplateCategory);
+  }, [dynamicTemplates, selectedTemplateCategory]);
+
+  useEffect(() => {
+    if (selectedTemplateCategory !== "all" && !templateCategories.includes(selectedTemplateCategory)) {
+      setSelectedTemplateCategory("all");
+    }
+  }, [selectedTemplateCategory, templateCategories]);
 
   // 当运维台更新或删除模板时，同步刷新当前选中模板
   useEffect(() => {
@@ -174,6 +201,7 @@ export const AiAnalysisWorkspace: React.FC<AiAnalysisWorkspaceProps> = ({
       if (
         fresh.name !== selectedTemplate.name ||
         fresh.description !== selectedTemplate.description ||
+        fresh.category !== selectedTemplate.category ||
         fresh.tools.length !== selectedTemplate.tools.length
       ) {
         setSelectedTemplate(fresh);
@@ -257,15 +285,31 @@ export const AiAnalysisWorkspace: React.FC<AiAnalysisWorkspaceProps> = ({
   const agentPanelRef = useRef<AgentAnalysisPanelHandle>(null);
   const timeoutsRef = useRef<number[]>([]);
 
+  // 自动分析仅在当前页面会话内生效：关闭页面/浏览器或刷新后默认关闭，不再从 localStorage 自动恢复运行
   const [activeRecordingTask, setActiveRecordingTask] = useState<RecordingTask | null>(() => {
-    const saved = localStorage.getItem(ACTIVE_TASK_KEY);
-    if (!saved) return null;
     try {
-      return JSON.parse(saved);
-    } catch {
-      return null;
-    }
+      localStorage.removeItem(ACTIVE_TASK_KEY);
+    } catch {}
+    return null;
   });
+
+  // 页面关闭 / 隐藏卸载时主动清理残留标记并停止录制，确保重新打开默认处于关闭状态
+  useEffect(() => {
+    const handlePageExit = () => {
+      try {
+        localStorage.removeItem(ACTIVE_TASK_KEY);
+      } catch {}
+      try {
+        realtimePanelRef.current?.stopRecording();
+      } catch {}
+    };
+    window.addEventListener("beforeunload", handlePageExit);
+    window.addEventListener("pagehide", handlePageExit);
+    return () => {
+      window.removeEventListener("beforeunload", handlePageExit);
+      window.removeEventListener("pagehide", handlePageExit);
+    };
+  }, []);
 
   const updateCurrentTrace = useCallback(
     (newTrace: AgentAnalysisTrace | null | ((prev: AgentAnalysisTrace | null) => AgentAnalysisTrace | null)) => {
@@ -390,6 +434,7 @@ export const AiAnalysisWorkspace: React.FC<AiAnalysisWorkspaceProps> = ({
   );
 
   const handleStartRecordingTask = useCallback(() => {
+    if (realtimeStatus !== "ready") return;
     const draft = localStorage.getItem(DRAFT_CONFIG_KEY);
     let config = DEFAULT_RECORDING_CONFIG;
     if (draft) {
@@ -409,19 +454,24 @@ export const AiAnalysisWorkspace: React.FC<AiAnalysisWorkspaceProps> = ({
 
     lastTriggeredTimeRef.current = null;
     setActiveRecordingTask(newTask);
-    localStorage.setItem(ACTIVE_TASK_KEY, JSON.stringify(newTask));
 
     const interval = config.triggerInterval * 1000;
     const next = new Date(newTask.startedAt).getTime() + interval;
     setNextTriggerTime(next);
-  }, []);
+  }, [realtimeStatus]);
 
   useEffect(() => {
     timeoutsRef.current.forEach((timeout) => window.clearTimeout(timeout));
     timeoutsRef.current = [];
 
-    if (activeTab === "offline" && activeRecordingTask) {
-      handleStopRecordingTask({ clearAssets: false, clearAnalysis: false });
+    if (activeTab === "offline") {
+      if (activeRecordingTask) {
+        handleStopRecordingTask({ clearAssets: false, clearAnalysis: false });
+      }
+      // 切换至离线模式会卸载实时播放器，及时重置状态避免切回时残留虚假「监控已就绪」
+      setRealtimeStatus("idle");
+      setRealtimeError(null);
+      onRealtimeStatusChange?.("idle");
     }
 
     setIsCapturing(false);
@@ -588,6 +638,7 @@ export const AiAnalysisWorkspace: React.FC<AiAnalysisWorkspaceProps> = ({
 
   const handleSaveRecordingTask = useCallback(
     (config: RecordingConfig) => {
+      if (realtimeStatus !== "ready") return;
       const isNew = !activeRecordingTask;
       const newTask: RecordingTask = {
         id: activeRecordingTask?.id || Math.random().toString(36).substr(2, 9),
@@ -601,7 +652,6 @@ export const AiAnalysisWorkspace: React.FC<AiAnalysisWorkspaceProps> = ({
       }
 
       setActiveRecordingTask(newTask);
-      localStorage.setItem(ACTIVE_TASK_KEY, JSON.stringify(newTask));
 
       if (isNew) {
         const interval = config.triggerInterval * 1000;
@@ -609,7 +659,7 @@ export const AiAnalysisWorkspace: React.FC<AiAnalysisWorkspaceProps> = ({
         setNextTriggerTime(next);
       }
     },
-    [activeRecordingTask],
+    [activeRecordingTask, realtimeStatus],
   );
 
   // 自动分析触发循环
@@ -761,6 +811,21 @@ export const AiAnalysisWorkspace: React.FC<AiAnalysisWorkspaceProps> = ({
       }
     },
     [activeRecordingTask, currentIsAnalyzing, selectedTemplate.id],
+  );
+
+  const handleSelectTemplateCategory = useCallback(
+    (category: string) => {
+      if (category === selectedTemplateCategory) return;
+      setSelectedTemplateCategory(category);
+      const nextList =
+        category === "all"
+          ? dynamicTemplates
+          : dynamicTemplates.filter((t) => inferTemplateCategory(t) === category);
+      if (nextList.length > 0) {
+        handleSelectTemplate(nextList[0]);
+      }
+    },
+    [selectedTemplateCategory, dynamicTemplates, handleSelectTemplate],
   );
 
   const handleStatusChange = useCallback(
@@ -991,6 +1056,7 @@ export const AiAnalysisWorkspace: React.FC<AiAnalysisWorkspaceProps> = ({
         error={realtimeError}
         connectVersion={connectVersion}
         activeTab={activeTab}
+        isVisible={isVisible && activeTab === "realtime"}
         activeRecordingTask={activeRecordingTask}
         nextTriggerTime={nextTriggerTime}
         countdown={countdown}
@@ -1036,8 +1102,8 @@ export const AiAnalysisWorkspace: React.FC<AiAnalysisWorkspaceProps> = ({
       totalArchiveCount={history.length}
       onRestoreHistory={handleRestoreHistory}
       onOpenFullArchive={onOpenFullArchive}
-      hideHistoryButton={isPadLayout}
-      historyOpenTrigger={historyOpenTrigger}
+      // 已有独立「历史归档」页面，暂隐藏快捷历史按钮（保留组件内按钮与抽屉代码，需要时改回 false / isPadLayout 即可恢复）
+      hideHistoryButton={true}
     />
   );
 
@@ -1051,27 +1117,70 @@ export const AiAnalysisWorkspace: React.FC<AiAnalysisWorkspaceProps> = ({
             {mediaPanelNode}
           </div>
 
-          {/* 下半部分：原版分析模版选择大卡片轮播 */}
+          {/* 下半部分：分析模版选择大卡片轮播 + 业务分类切换 */}
           <div className="flex flex-col shrink-0 rounded-2xl border border-slate-800 bg-[#111827] p-4 shadow-lg">
-            <div className="mb-4 shrink-0">
-              <h2 className="text-base font-bold text-slate-100 flex items-center gap-2">
-                <Sparkles className="h-4 w-4 text-blue-400" />
-                {tr("分析模版选择", "Analysis Template Selection")}
-              </h2>
-              <p className="mt-1 text-xs text-slate-400">
-                {tr(
-                  "根据业务场景选择合适的 AI Agent 模版，模版预设了不同的分析能力和工具链。",
-                  "Select an AI Agent template tailored to your scenario with preset tools and workflows.",
-                )}
-              </p>
+            <div className="mb-3.5 shrink-0 flex flex-wrap items-center justify-between gap-2.5">
+              <div className="min-w-0">
+                <h2 className="text-base font-bold text-slate-100 flex items-center gap-2">
+                  <Sparkles className="h-4 w-4 text-blue-400" />
+                  {tr("分析模版选择", "Analysis Template Selection")}
+                </h2>
+                <p className="mt-0.5 text-xs text-slate-400">
+                  {tr(
+                    "根据业务场景选择合适的 AI Agent 模版，模版预设了不同的分析能力和工具链。",
+                    "Select an AI Agent template tailored to your scenario with preset tools and workflows.",
+                  )}
+                </p>
+              </div>
+
+              {templateCategories.length > 1 && (
+                <div className="flex flex-wrap items-center gap-1 rounded-xl border border-slate-800/90 bg-slate-950/60 p-1">
+                  <button
+                    type="button"
+                    onClick={() => handleSelectTemplateCategory("all")}
+                    className={`h-7 px-2.5 rounded-lg text-[11px] font-bold flex items-center gap-1 transition-all cursor-pointer ${
+                      selectedTemplateCategory === "all"
+                        ? "bg-blue-600 text-white shadow-xs"
+                        : "text-slate-400 hover:text-slate-200 hover:bg-slate-800/70"
+                    }`}
+                  >
+                    <span>{tr("全部", "All")}</span>
+                    <span className={`font-mono text-[10px] ${selectedTemplateCategory === "all" ? "text-blue-100" : "text-slate-500"}`}>
+                      {dynamicTemplates.length}
+                    </span>
+                  </button>
+                  {templateCategories.map((cat) => {
+                    const active = selectedTemplateCategory === cat;
+                    const count = templateCategoryCounts.get(cat) || 0;
+                    return (
+                      <button
+                        key={cat}
+                        type="button"
+                        onClick={() => handleSelectTemplateCategory(cat)}
+                        className={`h-7 px-2.5 rounded-lg text-[11px] font-bold flex items-center gap-1 transition-all cursor-pointer ${
+                          active
+                            ? "bg-blue-600 text-white shadow-xs"
+                            : "text-slate-400 hover:text-slate-200 hover:bg-slate-800/70"
+                        }`}
+                      >
+                        <span>{localizeTemplateCategory(lang, cat)}</span>
+                        <span className={`font-mono text-[10px] ${active ? "text-blue-100" : "text-slate-500"}`}>
+                          {count}
+                        </span>
+                      </button>
+                    );
+                  })}
+                </div>
+              )}
             </div>
 
             <TemplateSelectorPanel
-              templates={dynamicTemplates}
+              templates={filteredWorkspaceTemplates}
               selectedTemplateId={selectedTemplate?.id || ""}
               pendingTemplateId={pendingTemplate?.id}
               isBusy={isBusy}
               onSelectTemplate={handleSelectTemplate}
+              categoryKey={selectedTemplateCategory}
             />
           </div>
         </div>
@@ -1114,11 +1223,15 @@ export const AiAnalysisWorkspace: React.FC<AiAnalysisWorkspaceProps> = ({
           }`}
         >
           <TemplateSelectorPanel
-            templates={dynamicTemplates}
+            templates={filteredWorkspaceTemplates}
             selectedTemplateId={selectedTemplate?.id || ""}
             pendingTemplateId={pendingTemplate?.id}
             isBusy={isBusy}
             onSelectTemplate={handleSelectTemplate}
+            categories={templateCategories}
+            selectedCategory={selectedTemplateCategory}
+            onSelectCategory={handleSelectTemplateCategory}
+            categoryKey={selectedTemplateCategory}
           />
         </div>
       </div>

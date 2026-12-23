@@ -28,7 +28,6 @@ import {
   RotateCcw,
   ChevronDown,
   Brain,
-  Upload,
   Database,
   Network,
 } from "lucide-react";
@@ -106,8 +105,6 @@ interface AgentAnalysisPanelProps {
   onReset?: () => void;
   aiMode?: "mock" | "local" | "gemini" | "qwen";
   hideHistoryButton?: boolean;
-  historyOpenTrigger?: number;
-  onAddLocalImage?: (imageDataUrl: string, fileName: string) => void;
 }
 
 export interface AgentAnalysisPanelHandle {
@@ -1165,8 +1162,6 @@ export const AgentAnalysisPanel = React.forwardRef<AgentAnalysisPanelHandle, Age
     onReset,
     aiMode = "mock",
     hideHistoryButton = false,
-    historyOpenTrigger = 0,
-    onAddLocalImage,
   },
   ref
 ) => {
@@ -1233,36 +1228,7 @@ export const AgentAnalysisPanel = React.forwardRef<AgentAnalysisPanelHandle, Age
   const [isRestoring, setIsRestoring] = useState(false);
   const [restoredTraceId, setRestoredTraceId] = useState<string | null>(null);
   const conclusionRef = useRef<HTMLDivElement>(null);
-  const cameraPhotoInputRef = useRef<HTMLInputElement>(null);
-  const uploadPhotoInputRef = useRef<HTMLInputElement>(null);
-  const photoMenuRef = useRef<HTMLDivElement>(null);
-  const [showPhotoMenu, setShowPhotoMenu] = useState(false);
   const [expandedNodeIds, setExpandedNodeIds] = useState<Record<string, boolean>>({});
-
-  useEffect(() => {
-    if (!showPhotoMenu) return;
-    const handleOutside = (e: MouseEvent) => {
-      if (photoMenuRef.current && !photoMenuRef.current.contains(e.target as Node)) {
-        setShowPhotoMenu(false);
-      }
-    };
-    document.addEventListener("mousedown", handleOutside);
-    return () => document.removeEventListener("mousedown", handleOutside);
-  }, [showPhotoMenu]);
-
-  const handleLocalImageFiles = (files: FileList | null) => {
-    if (!files || files.length === 0 || !onAddLocalImage) return;
-    Array.from(files).forEach((file) => {
-      if (!file.type.startsWith("image/")) return;
-      const reader = new FileReader();
-      reader.onload = () => {
-        if (typeof reader.result === "string" && reader.result.length > 0) {
-          onAddLocalImage(reader.result, file.name || `photo_${Date.now()}.jpg`);
-        }
-      };
-      reader.readAsDataURL(file);
-    });
-  };
 
   // 当重新启动分析时，重置 restoredTraceId
   const isAnalyzing = externalIsAnalyzing || internalIsAnalyzing;
@@ -1301,13 +1267,6 @@ export const AgentAnalysisPanel = React.forwardRef<AgentAnalysisPanelHandle, Age
       setShowHistoryDropdown(false);
     }
   }, [activeRecordingTask, internalIsAnalyzing, externalIsAnalyzing]);
-
-  // 响应外部顶栏历史按钮触发
-  useEffect(() => {
-    if (historyOpenTrigger > 0 && !activeRecordingTask && !internalIsAnalyzing && !externalIsAnalyzing) {
-      setShowHistoryDropdown(prev => !prev);
-    }
-  }, [historyOpenTrigger]);
 
   // 点击外部关闭下拉菜单
   useEffect(() => {
@@ -3537,33 +3496,6 @@ export const AgentAnalysisPanel = React.forwardRef<AgentAnalysisPanelHandle, Age
           isDesktopLayout ? "px-5 py-4" : "px-3 py-2.5"
         }`}
       >
-        {/* 隐藏的本地拍照 / 相册上传输入 */}
-        {onAddLocalImage && (
-          <>
-            <input
-              ref={cameraPhotoInputRef}
-              type="file"
-              accept="image/*"
-              capture="environment"
-              onChange={(e) => {
-                handleLocalImageFiles(e.target.files);
-                e.target.value = "";
-              }}
-              className="hidden"
-            />
-            <input
-              ref={uploadPhotoInputRef}
-              type="file"
-              accept="image/*"
-              multiple
-              onChange={(e) => {
-                handleLocalImageFiles(e.target.files);
-                e.target.value = "";
-              }}
-              className="hidden"
-            />
-          </>
-        )}
         <div
           className={`flex items-center justify-between ${
             isDesktopLayout ? "gap-3 min-h-[42px]" : "gap-2 min-h-[32px]"
@@ -3781,7 +3713,7 @@ export const AgentAnalysisPanel = React.forwardRef<AgentAnalysisPanelHandle, Age
         {activeTab === "realtime" && (
           <div
             ref={assetsContainerRef}
-            className={`flex flex-wrap items-start gap-2.5 ${hasManualAssets || (onAddLocalImage && !isAnalyzing && !activeRecordingTask) ? "mb-3" : ""}`}
+            className={`flex flex-wrap items-start gap-2.5 ${hasManualAssets ? "mb-3" : ""}`}
           >
             {/* 图片缩略图 - 仅在动画完成后显示 */}
             {captures.map((cap) => (
@@ -3925,65 +3857,6 @@ export const AgentAnalysisPanel = React.forwardRef<AgentAnalysisPanelHandle, Age
               className={`opacity-0 pointer-events-none ${flyingAsset ? "h-20 w-32" : "h-0 w-0 overflow-hidden"}`}
               aria-hidden="true"
             />
-
-            {/* 末尾虚线「拍照/传图」快捷卡片：无素材时撑满整行作为精致横条，有素材时收紧为与缩略图等高的小卡片 */}
-            {onAddLocalImage && !isAnalyzing && !activeRecordingTask && (
-              <div ref={photoMenuRef} className={`relative ${hasManualAssets ? "inline-block" : "w-full"}`}>
-                <button
-                  type="button"
-                  onClick={() => setShowPhotoMenu((prev) => !prev)}
-                  className={`rounded-xl border border-dashed flex items-center justify-center transition-all cursor-pointer active:scale-[0.98] ${hasManualAssets
-                    ? "h-20 w-24 flex-col gap-1.5"
-                    : "h-11 w-full flex-row gap-2"
-                    } ${showPhotoMenu
-                      ? "border-blue-400 bg-blue-950/30 text-blue-300"
-                      : "border-slate-700/80 bg-slate-950/45 text-slate-400 hover:border-blue-500/60 hover:bg-blue-950/15 hover:text-blue-300"
-                    }`}
-                  title={tr("点击选择直接拍照或上传照片", "Take a photo or upload images")}
-                >
-                  <Camera className="h-4 w-4 text-blue-400 shrink-0" />
-                  <span className={hasManualAssets ? "text-[10px] font-bold leading-none" : "text-xs font-semibold tracking-wide"}>
-                    {hasManualAssets ? tr("拍照/传图", "Photo/Upload") : tr("拍照或上传照片", "Take or Upload Photo")}
-                  </span>
-                </button>
-
-                <AnimatePresence>
-                  {showPhotoMenu && (
-                    <motion.div
-                      initial={{ opacity: 0, y: -4, scale: 0.96 }}
-                      animate={{ opacity: 1, y: 0, scale: 1 }}
-                      exit={{ opacity: 0, y: -4, scale: 0.96 }}
-                      transition={{ duration: 0.12 }}
-                      className={`absolute top-full mt-1.5 w-36 rounded-xl border border-slate-700/80 bg-[#192233] p-1 shadow-2xl backdrop-blur-md z-50 ${hasManualAssets ? "left-0" : "left-1/2 -translate-x-1/2"
-                        }`}
-                    >
-                      <button
-                        type="button"
-                        onClick={() => {
-                          setShowPhotoMenu(false);
-                          cameraPhotoInputRef.current?.click();
-                        }}
-                        className="w-full flex items-center gap-2 rounded-lg px-2.5 py-2 text-xs font-semibold text-slate-200 hover:bg-blue-600/20 hover:text-blue-300 transition-colors cursor-pointer"
-                      >
-                        <Camera className="h-3.5 w-3.5 text-blue-400 shrink-0" />
-                        <span>{tr("直接拍照", "Take Photo")}</span>
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => {
-                          setShowPhotoMenu(false);
-                          uploadPhotoInputRef.current?.click();
-                        }}
-                        className="w-full flex items-center gap-2 rounded-lg px-2.5 py-2 text-xs font-semibold text-slate-200 hover:bg-slate-800 hover:text-white transition-colors cursor-pointer"
-                      >
-                        <Upload className="h-3.5 w-3.5 text-emerald-400 shrink-0" />
-                        <span>{tr("上传照片", "Upload Photo")}</span>
-                      </button>
-                    </motion.div>
-                  )}
-                </AnimatePresence>
-              </div>
-            )}
           </div>
         )}
 

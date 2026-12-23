@@ -31,11 +31,11 @@ export default defineConfig(({ mode }) => {
       // HMR is disabled in AI Studio via DISABLE_HMR env var.
       // Do not modifyâfile watching is disabled to prevent flickering during agent edits.
       hmr: !shouldDisableHmr,
-      // Ignore runtime data writes so saving history does not trigger a full page refresh in dev mode.
+      // Ignore offline evaluation data so dev mode does not watch large eval artifacts.
       watch: shouldDisableHmr
         ? null
         : {
-          ignored: ['**/data/**', '**/.runtime-data/**', '**/history.json', '**/.dbg/**'],
+          ignored: ['**/dezhou-6s-eval/**'],
         },
       configureServer(server) {
         server.middlewares.use((req, res, next) => {

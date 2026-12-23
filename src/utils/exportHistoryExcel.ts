@@ -162,16 +162,7 @@ export async function exportHistoryToXlsx(
     views: [{ state: "frozen", ySplit: 1 }],
   });
 
-  // 根据本次导出记录中最多包含的图片数动态规划图片列（至少 1 列“现场主图”）
-  const maxCaptureCount = Math.max(
-    1,
-    Math.min(
-      maxImagesPerRow,
-      ...records.map((r) => (r.captures?.length || 0))
-    )
-  );
-
-  // 实际取记录最大图片数（与 maxImagesPerRow 取较小值）
+  // 实际取记录最大图片数（与 maxImagesPerRow 取较小值，至少 1 列“现场主图”）
   const actualMaxImages = Math.max(
     1,
     Math.min(
@@ -179,14 +170,23 @@ export async function exportHistoryToXlsx(
       records.reduce((max, r) => Math.max(max, r.captures?.length || 0), 0)
     )
   );
-  void maxCaptureCount;
 
-  const baseColumns: Partial<ExcelJS.Column>[] = [
+  const imageColumns: Partial<ExcelJS.Column>[] = [];
+  for (let i = 0; i < actualMaxImages; i++) {
+    imageColumns.push({
+      header: i === 0 ? "现场主图" : `现场附图 ${i + 1}`,
+      key: `img_${i}`,
+      width: 27,
+    });
+  }
+
+  const firstImageColIndex = 1; // 0-based：紧随“序号”列之后（B 列起）
+  const columns: Partial<ExcelJS.Column>[] = [
     { header: "序号", key: "index", width: 7 },
+    ...imageColumns,
     { header: "分析时间", key: "time", width: 20 },
     { header: "分析模式", key: "mode", width: 11 },
     { header: "分析模板", key: "template", width: 26 },
-    { header: "推理模型", key: "model", width: 18 },
     { header: "判定/风险", key: "verdict", width: 13 },
     { header: "偏离度/分级", key: "score", width: 19 },
     { header: "不符合项", key: "clause", width: 26 },
@@ -197,17 +197,7 @@ export async function exportHistoryToXlsx(
     { header: "复核备注", key: "reviewNote", width: 24 },
   ];
 
-  const firstImageColIndex = baseColumns.length; // 0-based
-  for (let i = 0; i < actualMaxImages; i++) {
-    baseColumns.push({
-      header: i === 0 ? "现场主图" : `现场附图 ${i + 1}`,
-      key: `img_${i}`,
-      width: 27,
-    });
-  }
-  baseColumns.push({ header: "素材统计", key: "mediaSummary", width: 18 });
-
-  sheet.columns = baseColumns;
+  sheet.columns = columns;
 
   // 表头样式
   const headerRow = sheet.getRow(1);
@@ -261,22 +251,12 @@ export async function exportHistoryToXlsx(
 
     const reviewStatus: ReviewStatus = rec.reviewStatus || "pending";
     const captureCount = rec.captures?.length || 0;
-    const videoCount = rec.videos?.length || 0;
-    const audioCount = rec.audios?.length || 0;
-    const extraImgNote = captureCount > actualMaxImages ? `（另有 ${captureCount - actualMaxImages} 张图未展开）` : "";
-    const mediaParts = [
-      captureCount > 0 ? `图 ${captureCount}` : "",
-      videoCount > 0 ? `视频 ${videoCount}` : "",
-      audioCount > 0 ? `音频 ${audioCount}` : "",
-    ].filter(Boolean);
-    const mediaSummaryText = (mediaParts.length > 0 ? mediaParts.join(" / ") : "无素材") + extraImgNote;
 
     const rowData: Record<string, string | number> = {
       index: i + 1,
       time: formatDateTime(rec.timestamp),
       mode: rec.mode === "realtime" ? "实时分析" : "离线分析",
       template: rec.templateName || rec.templateId,
-      model: rec.modelName || "-",
       verdict: verdictInfo.label,
       score: scoreText,
       clause: clauseText,
@@ -285,7 +265,6 @@ export async function exportHistoryToXlsx(
       recommendations: recText,
       reviewStatus: REVIEW_STATUS_LABELS[reviewStatus],
       reviewNote: rec.reviewNote || "-",
-      mediaSummary: mediaSummaryText,
     };
 
     for (let imgIdx = 0; imgIdx < actualMaxImages; imgIdx++) {
@@ -308,7 +287,10 @@ export async function exportHistoryToXlsx(
     row.height = captureCount > 0 ? Math.max(112, textHeight) : textHeight;
 
     const isEvenRow = i % 2 === 1;
+    const centeredKeys = new Set(["index", "time", "mode", "verdict", "score", "reviewStatus"]);
     row.eachCell({ includeEmpty: true }, (cell, colNumber) => {
+      const colKey = String(sheet.getColumn(colNumber).key || "");
+      const isCentered = centeredKeys.has(colKey) || colKey.startsWith("img_");
       cell.font = {
         name: "Microsoft YaHei",
         size: 9.5,
@@ -316,10 +298,7 @@ export async function exportHistoryToXlsx(
       };
       cell.alignment = {
         vertical: "middle",
-        horizontal:
-          colNumber === 1 || colNumber === 2 || colNumber === 3 || colNumber === 5 || colNumber === 6 || colNumber === 7 || colNumber === 12
-            ? "center"
-            : "left",
+        horizontal: isCentered ? "center" : "left",
         wrapText: true,
       };
       cell.border = {

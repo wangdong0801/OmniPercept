@@ -3,21 +3,13 @@ import { Capacitor } from "@capacitor/core";
 import { App as CapacitorApp } from "@capacitor/app";
 import {
   Sparkles,
-  SlidersHorizontal,
   BrainCircuit,
-  RefreshCw,
-  ChevronRight,
-  Database,
-  ArrowRight,
   Info,
-  Trash2,
   Key,
   Eye,
   EyeOff,
   Settings,
   Cpu,
-  TrendingUp,
-  Activity,
   Brain,
   Cloud,
   Check,
@@ -31,17 +23,14 @@ import {
 } from "lucide-react";
 import { useI18n } from "./lib/i18n";
 import { useAdaptiveLayout, LayoutOverride } from "./lib/useAdaptiveLayout";
-import { SCENARIOS, ScenarioSelector } from "./components/ScenarioSelector";
-import { FileUploader } from "./components/FileUploader";
-import { AnalysisPanel } from "./components/AnalysisPanel";
 import { HistoryArchivePage } from "./components/history/HistoryArchivePage";
 import { AiAnalysisWorkspace } from "./components/ai-analysis/AiAnalysisWorkspace";
 import { OpsWorkbench } from "./components/OpsWorkbench";
-import { Scenario, AnalysisResult, HistoryRecord, AnalysisHistoryItem } from "./types";
-import { templatesToScenarios, getStoredConfig } from "./lib/configStore";
+import { AnalysisHistoryItem } from "./types";
 import { resolveQwenRequestConfig } from "./lib/qwenConfig";
-import { analyzeWithGemini } from "./utils/geminiService";
-import { loadHistoryRecords, saveHistoryRecordLocally, deleteHistoryRecordLocally } from "./utils/historyService";
+
+const DEFAULT_MODEL_ID = "qwen4-max";
+const DEFAULT_MODEL_MIGRATION_KEY = "ultron_default_model_qwen4_max_v1";
 
 // 常用可选模型候选列表（供界面下拉选择与切换）
 const AVAILABLE_MODELS = [
@@ -139,9 +128,12 @@ export default function App() {
   } = useAdaptiveLayout();
   const isPadMode = !isDesktopLayout;
   // Main view navigation tab
-  const [activeTab, setActiveTab] = useState<"analyze" | "ai" | "history" | "ops">(() => {
+  const [activeTab, setActiveTab] = useState<"ai" | "history" | "ops">(() => {
     const saved = localStorage.getItem("app_active_tab");
-    return (saved as "analyze" | "ai" | "history" | "ops") || "ai";
+    if (saved === "ai" || saved === "history" || saved === "ops") {
+      return saved;
+    }
+    return "ai";
   });
 
   // Handle Android hardware back button gracefully inside Capacitor
@@ -170,12 +162,6 @@ export default function App() {
     localStorage.setItem("app_active_tab", activeTab);
   }, [activeTab]);
 
-  // Selected analysis inputs
-  const [dynamicScenarios, setDynamicScenarios] = useState<Scenario[]>(() => {
-    return templatesToScenarios(getStoredConfig().templates);
-  });
-  const [selectedScenario, setSelectedScenario] = useState<Scenario>(() => dynamicScenarios[0] || SCENARIOS[0]);
-
   const [configVersion, setConfigVersion] = useState<number>(0);
   const [pendingRestoreRecord, setPendingRestoreRecord] = useState<{
     item: AnalysisHistoryItem;
@@ -183,8 +169,6 @@ export default function App() {
   } | null>(null);
 
   const handleConfigChanged = () => {
-    const updated = templatesToScenarios(getStoredConfig().templates);
-    setDynamicScenarios(updated);
     setConfigVersion((prev) => prev + 1);
   };
 
@@ -192,22 +176,7 @@ export default function App() {
     setPendingRestoreRecord({ item, nonce: Date.now() });
     setActiveTab("ai");
   };
-  const [fileBase64, setFileBase64] = useState<string>("");
-  const [fileMimeType, setFileMimeType] = useState<string>("");
-  const [fileName, setFileName] = useState<string>("");
-  const [customPrompt, setCustomPrompt] = useState<string>("");
-  const [uploaderKey, setUploaderKey] = useState<number>(0);
 
-  // Analysis result state
-  const [isAnalyzing, setIsAnalyzing] = useState<boolean>(false);
-  const [analysisResult, setAnalysisResult] = useState<AnalysisResult | null>(null);
-  const [analysisError, setAnalysisError] = useState<string | null>(null);
-
-  // History state
-  const [historyRecords, setHistoryRecords] = useState<HistoryRecord[]>([]);
-  const [isLoadingHistory, setIsLoadingHistory] = useState<boolean>(false);
-  const [showCustomPrompt, setShowCustomPrompt] = useState<boolean>(false);
-  const [activeHighlightLabel, setActiveHighlightLabel] = useState<string | null>(null);
   const [systemHealth, setSystemHealth] = useState<{ configured: boolean; checking: boolean }>({
     configured: true,
     checking: true
@@ -234,15 +203,21 @@ export default function App() {
     return "qwen";
   });
 
-  // 模型选择器状态（默认选中 qwen4-max 云端模型）
+  // 模型选择器状态（默认选中 qwen4-max 云端模型，并自动将旧缓存默认模型一次性迁移升级至 qwen4-max）
   const [showModelDropdown, setShowModelDropdown] = useState<boolean>(false);
   const [currentModelName, setCurrentModelName] = useState<string>(() => {
+    const migrated = localStorage.getItem(DEFAULT_MODEL_MIGRATION_KEY) === "1";
     const saved = localStorage.getItem("selected_qwen_model") || localStorage.getItem("ai_model_name");
-    if (saved) return saved;
-    localStorage.setItem("selected_qwen_model", "qwen4-max");
-    localStorage.setItem("ai_model_name", "qwen4-max");
+    if (migrated && saved && AVAILABLE_MODELS.some(m => m.id === saved)) {
+      return saved;
+    }
+    const qwenConfig = resolveQwenRequestConfig(localStorage.getItem("qwen_api_key") || "");
+    localStorage.setItem("selected_qwen_model", DEFAULT_MODEL_ID);
+    localStorage.setItem("ai_model_name", DEFAULT_MODEL_ID);
     localStorage.setItem("ai_provider", "qwen");
-    return "qwen4-max";
+    localStorage.setItem("ai_base_url", qwenConfig.baseUrl);
+    localStorage.setItem(DEFAULT_MODEL_MIGRATION_KEY, "1");
+    return DEFAULT_MODEL_ID;
   });
   const modelDropdownRef = useRef<HTMLDivElement>(null);
 
@@ -333,6 +308,7 @@ export default function App() {
     }
     localStorage.setItem("selected_qwen_model", modelId);
     localStorage.setItem("ai_model_name", modelId);
+    localStorage.setItem(DEFAULT_MODEL_MIGRATION_KEY, "1");
     setCurrentModelName(modelId);
     setAiMode("qwen");
     setShowModelDropdown(false);
@@ -366,15 +342,13 @@ export default function App() {
     return () => window.removeEventListener("request-switch-model", handleSwitchModelRequest);
   }, [hasActiveTask, localIp, localPort]);
   const [realtimeStatus, setRealtimeStatus] = useState<"idle" | "connecting" | "ready" | "error">("idle");
-  const [historyOpenTrigger, setHistoryOpenTrigger] = useState<number>(0);
 
   useEffect(() => {
     localStorage.setItem("ultron_ai_mode_v2", aiMode);
   }, [aiMode]);
 
-  // Load history & system health on mount
+  // Check system health on mount
   useEffect(() => {
-    fetchHistory();
     checkHealth();
   }, []);
 
@@ -384,121 +358,6 @@ export default function App() {
       configured: hasKey,
       checking: false
     });
-  };
-
-  const fetchHistory = async () => {
-    setIsLoadingHistory(true);
-    try {
-      const records = loadHistoryRecords();
-      setHistoryRecords(records);
-    } catch (err) {
-      console.error("Failed to load history:", err);
-    } finally {
-      setIsLoadingHistory(false);
-    }
-  };
-
-  const handleSelectScenario = (scenario: Scenario) => {
-    setSelectedScenario(scenario);
-    // Auto populate default custom focus placeholder or clear previous
-    setCustomPrompt("");
-  };
-
-  const handleResetForm = () => {
-    setFileBase64("");
-    setFileMimeType("");
-    setFileName("");
-    setCustomPrompt("");
-    setAnalysisResult(null);
-    setAnalysisError(null);
-    setSelectedScenario(SCENARIOS[0]);
-    setUploaderKey(prev => prev + 1);
-  };
-
-  const handleFileSelected = (base64Data: string, mimeType: string, selectedFileName: string) => {
-    setFileBase64(base64Data);
-    setFileMimeType(mimeType);
-    setFileName(selectedFileName);
-    // Clear previous results/errors to let user focus on new upload
-    setAnalysisResult(null);
-    setAnalysisError(null);
-
-    // Auto switch to appropriate scenario if current selected one doesn't match
-    if (mimeType) {
-      const isAudio = mimeType.startsWith("audio/");
-      const targetType = isAudio ? "audio" : "image";
-      if (selectedScenario.type !== targetType) {
-        const firstMatching = SCENARIOS.find(s => s.type === targetType);
-        if (firstMatching) {
-          setSelectedScenario(firstMatching);
-        }
-      }
-    }
-  };
-
-  // Perform AI analysis
-  const triggerAnalysis = async () => {
-    if (!fileBase64 || !fileMimeType) {
-      alert("请先上传图像或录制/上传声音文件作为分析素材！");
-      return;
-    }
-
-    setIsAnalyzing(true);
-    setAnalysisError(null);
-    setAnalysisResult(null);
-
-    try {
-      const result = await analyzeWithGemini({
-        fileData: fileBase64,
-        mimeType: fileMimeType,
-        scenarioId: selectedScenario.id,
-        scenarioName: selectedScenario.name,
-        customPrompt: customPrompt || selectedScenario.defaultPrompt,
-        customApiKey: userApiKey || ""
-      });
-
-      setAnalysisResult(result);
-
-      // Create a history log entry
-      const newRecord: HistoryRecord = {
-        id: `rec_${Date.now()}_${Math.random().toString(36).substring(2, 6)}`,
-        timestamp: new Date().toISOString(),
-        scenarioId: selectedScenario.id,
-        scenarioName: selectedScenario.name,
-        fileType: fileMimeType.startsWith("audio/") ? "audio" : "image",
-        fileName: fileName,
-        fileData: fileBase64,
-        mimeType: fileMimeType,
-        customPrompt: customPrompt,
-        result: result
-      };
-
-      // Save to server
-      await saveHistoryRecord(newRecord);
-    } catch (err: any) {
-      console.error("Analysis failed:", err);
-      setAnalysisError(err.message || "无法完成多模态数据分析，请检查网络并重试。");
-    } finally {
-      setIsAnalyzing(false);
-    }
-  };
-
-  const saveHistoryRecord = async (record: HistoryRecord) => {
-    try {
-      const records = saveHistoryRecordLocally(record);
-      setHistoryRecords(records);
-    } catch (err) {
-      console.error("Failed to persist history:", err);
-    }
-  };
-
-  const deleteHistoryRecord = async (id: string) => {
-    try {
-      const records = deleteHistoryRecordLocally(id);
-      setHistoryRecords(records);
-    } catch (err) {
-      console.error("Failed to delete history item:", err);
-    }
   };
 
   return (
@@ -921,9 +780,9 @@ export default function App() {
           >
             <AiAnalysisWorkspace
               aiMode={aiMode}
+              isVisible={activeTab === "ai"}
               onActiveTaskChange={setHasActiveTask}
               onRealtimeStatusChange={setRealtimeStatus}
-              historyOpenTrigger={historyOpenTrigger}
               onOpenFullArchive={() => setActiveTab("history")}
               externalRestoreItem={pendingRestoreRecord}
               configVersion={configVersion}
@@ -943,190 +802,6 @@ export default function App() {
           {/* 运维工作台 */}
           {activeTab === "ops" && (
             <OpsWorkbench onConfigChanged={handleConfigChanged} />
-          )}
-
-          {/* Tab 1: Analyzer workspace (legacy route retained if selected) */}
-          {activeTab === "analyze" && (
-            <div className="space-y-6">
-              {/* Dashboard Metrics Strip */}
-              <div className="grid grid-cols-2 md:grid-cols-4 gap-4 animate-fade-in">
-                <div className="bg-[#111827]/80 border border-slate-800/80 rounded-2xl p-4 flex items-center gap-3.5 shadow-md">
-                  <div className="p-2.5 bg-blue-950/50 text-blue-400 border border-blue-900/40 rounded-xl">
-                    <Cpu className="h-5 w-5" />
-                  </div>
-                  <div>
-                    <span className="text-[10px] font-bold text-slate-500 uppercase tracking-wider block">研判引擎核心</span>
-                    <span className="text-xs font-bold text-slate-200 block mt-0.5">Gemini 3.5 Flash</span>
-                  </div>
-                </div>
-
-                <div className="bg-[#111827]/80 border border-slate-800/80 rounded-2xl p-4 flex items-center gap-3.5 shadow-md">
-                  <div className="p-2.5 bg-emerald-950/50 text-emerald-400 border border-emerald-900/40 rounded-xl">
-                    <TrendingUp className="h-5 w-5" />
-                  </div>
-                  <div>
-                    <span className="text-[10px] font-bold text-slate-500 uppercase tracking-wider block">研判可信均值</span>
-                    <span className="text-xs font-bold text-slate-200 block mt-0.5">
-                      {historyRecords.length > 0
-                        ? `${(historyRecords.reduce((acc, curr) => acc + curr.result.confidence, 0) / historyRecords.length).toFixed(1)}%`
-                        : "94.6%"}
-                    </span>
-                  </div>
-                </div>
-
-                <div className="bg-[#111827]/80 border border-slate-800/80 rounded-2xl p-4 flex items-center gap-3.5 shadow-md">
-                  <div className="p-2.5 bg-amber-950/50 text-amber-400 border border-amber-900/40 rounded-xl">
-                    <Database className="h-5 w-5" />
-                  </div>
-                  <div>
-                    <span className="text-[10px] font-bold text-slate-500 uppercase tracking-wider block">研判诊断吞吐量</span>
-                    <span className="text-xs font-bold text-slate-200 block mt-0.5">{historyRecords.length} 组快照已存</span>
-                  </div>
-                </div>
-
-                <div className="bg-[#111827]/80 border border-slate-800/80 rounded-2xl p-4 flex items-center gap-3.5 shadow-md">
-                  <div className="p-2.5 bg-rose-950/50 text-rose-400 border border-rose-900/40 rounded-xl">
-                    <Activity className="h-5 w-5" />
-                  </div>
-                  <div>
-                    <span className="text-[10px] font-bold text-slate-500 uppercase tracking-wider block">研判分析耗时</span>
-                    <span className="text-xs font-bold text-slate-200 block mt-0.5">~1.2s 极低延迟</span>
-                  </div>
-                </div>
-              </div>
-
-              <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
-
-                {/* Input Settings panel */}
-                <div className="lg:col-span-7 space-y-5">
-
-                  {/* Step 1: Upload media file */}
-                  <div className="bg-[#111827] border border-slate-800 rounded-2xl p-4.5 md:p-5 shadow-lg">
-                    <FileUploader
-                      key={uploaderKey}
-                      onFileSelected={handleFileSelected}
-                      selectedScenarioType={fileMimeType ? (fileMimeType.startsWith("audio/") ? "audio" : "image") : "both"}
-                      placeholder={selectedScenario.placeholder}
-                      isAnalyzing={isAnalyzing}
-                      analysisResult={analysisResult}
-                      activeHighlightLabel={activeHighlightLabel}
-                      setActiveHighlightLabel={setActiveHighlightLabel}
-                    />
-                  </div>
-
-                  {/* Step 2: Scenario selector */}
-                  <div className="bg-[#111827] border border-slate-800 rounded-2xl p-4.5 md:p-5 shadow-lg">
-                    <ScenarioSelector
-                      scenarios={dynamicScenarios}
-                      selectedScenarioId={selectedScenario.id}
-                      onSelectScenario={handleSelectScenario}
-                      allowedType={fileMimeType ? (fileMimeType.startsWith("audio/") ? "audio" : "image") : "all"}
-                    />
-                  </div>
-
-                  {/* Step 3: Fine-tuning prompt adjuster (collapsible / hidden by default) */}
-                  <div className="bg-[#111827] border border-slate-800 rounded-2xl p-4.5 md:p-5 shadow-lg space-y-3">
-                    <button
-                      type="button"
-                      onClick={() => setShowCustomPrompt(!showCustomPrompt)}
-                      className="w-full flex items-center justify-between text-left cursor-pointer group"
-                    >
-                      <div className="flex items-center gap-1.5">
-                        <span className="flex h-5 w-5 items-center justify-center rounded-full bg-blue-950 text-[11px] font-bold text-blue-400 border border-blue-800/80">3</span>
-                        <h3 className="text-xs font-bold text-slate-200 uppercase tracking-wider flex items-center gap-1.5">
-                          <SlidersHorizontal className="h-4 w-4 text-slate-400 group-hover:text-blue-400 transition-colors" />
-                          第三步：自定义分析焦点（可选）
-                        </h3>
-                      </div>
-                      <div className="flex items-center gap-1 text-[10px] text-slate-300 font-semibold bg-slate-800 hover:bg-slate-750 px-2.5 py-1 rounded-md transition-all border border-slate-700">
-                        {showCustomPrompt ? "点击收起参数" : "点击展开配置"}
-                        <ChevronRight className={`h-3 w-3 transform transition-transform duration-200 ${showCustomPrompt ? "rotate-90" : ""}`} />
-                      </div>
-                    </button>
-
-                    {showCustomPrompt && (
-                      <div className="space-y-2 animate-fade-in pt-1">
-                        <p className="text-[10px] text-slate-400 font-medium">您可以手动输入特定的研判指令，AI 将在安全诊断中高度倾斜和聚焦这些关注要素：</p>
-                        <div className="relative">
-                          <textarea
-                            id="textarea-custom-prompt"
-                            rows={3}
-                            maxLength={200}
-                            placeholder={`请输入您的额外关注要求（例如：\n- 图像：“重点分析该物体的材料质感 and 损坏程度”\n- 音频：“分析说话者是否伴有过度焦虑或隐瞒情绪”）\n\n如果不填，系统将默认采用本场景的最佳推理模版进行分析。`}
-                            value={customPrompt}
-                            onChange={(e) => setCustomPrompt(e.target.value)}
-                            className="w-full bg-slate-950 border border-slate-850 rounded-2xl p-4.5 text-xs text-slate-200 placeholder:text-slate-500 focus:outline-none focus:border-blue-500 focus:bg-[#0c1220] transition-all resize-none"
-                          />
-                          <div className="absolute bottom-3 right-3 text-[10px] text-slate-500 font-mono">
-                            {customPrompt.length}/200
-                          </div>
-                        </div>
-                      </div>
-                    )}
-                  </div>
-
-                  {/* Huge Submission trigger button & Reset button */}
-                  <div className="pt-2">
-                    <div className="flex gap-3">
-                      <button
-                        id="btn-trigger-ai-analysis"
-                        type="button"
-                        disabled={isAnalyzing || !fileBase64}
-                        onClick={triggerAnalysis}
-                        className={`flex-1 py-4 px-6 rounded-2xl text-sm font-bold text-white flex items-center justify-center gap-2 shadow-md transition-all transform active:scale-[0.99] cursor-pointer ${!fileBase64
-                          ? "bg-slate-800/40 text-slate-500 border border-slate-800/80 cursor-not-allowed"
-                          : isAnalyzing
-                            ? "bg-blue-600 animate-pulse cursor-wait"
-                            : "bg-blue-600 hover:bg-blue-500 shadow-lg shadow-blue-900/20"
-                          }`}
-                      >
-                        {isAnalyzing ? (
-                          <>
-                            <RefreshCw className="h-4 w-4 animate-spin" />
-                            AI 深度神经网络模型正在研判中...
-                          </>
-                        ) : (
-                          <>
-                            <BrainCircuit className="h-4.5 w-4.5" />
-                            启动 AI 多源研判
-                            <ArrowRight className="h-4 w-4" />
-                          </>
-                        )}
-                      </button>
-
-                      <button
-                        id="btn-reset-form"
-                        type="button"
-                        onClick={handleResetForm}
-                        className="px-5 py-4 bg-slate-800 hover:bg-red-950/50 text-slate-300 hover:text-red-400 border border-slate-700 hover:border-red-900/60 rounded-2xl text-xs font-bold transition-all flex items-center justify-center gap-1.5 cursor-pointer shadow-md shrink-0"
-                        title="清空并重置所有操作区域"
-                      >
-                        <Trash2 className="h-4 w-4" />
-                        重置区域
-                      </button>
-                    </div>
-                    {!fileBase64 && (
-                      <p className="text-[10px] text-center text-slate-500 mt-2 font-medium">
-                        * 请先通过第一步提供照片或声音素材，再启动 AI 智能研判。
-                      </p>
-                    )}
-                  </div>
-                </div>
-
-                {/* Right Output details panel */}
-                <div className="lg:col-span-5 lg:sticky lg:top-0">
-                  <AnalysisPanel
-                    isAnalyzing={isAnalyzing}
-                    result={analysisResult}
-                    error={analysisError}
-                    activeHighlightLabel={activeHighlightLabel}
-                    setActiveHighlightLabel={setActiveHighlightLabel}
-                    historyRecords={historyRecords}
-                  />
-                </div>
-
-              </div>
-            </div>
           )}
         </div>
       </main>

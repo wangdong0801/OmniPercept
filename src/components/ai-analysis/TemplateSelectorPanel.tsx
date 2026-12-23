@@ -12,7 +12,7 @@ import {
 } from "lucide-react";
 import { motion, AnimatePresence } from "motion/react";
 import { AgentTemplate } from "../../types";
-import { useI18n, localizeTemplateName, localizeTemplateDesc, localizeResourceLabel } from "../../lib/i18n";
+import { useI18n, localizeTemplateName, localizeTemplateDesc, localizeResourceLabel, localizeTemplateCategory } from "../../lib/i18n";
 import { useAdaptiveLayout } from "../../lib/useAdaptiveLayout";
 
 interface TemplateSelectorPanelProps {
@@ -22,6 +22,10 @@ interface TemplateSelectorPanelProps {
   isBusy?: boolean;
   onSelectTemplate: (template: AgentTemplate) => void;
   disabled?: boolean;
+  categories?: string[];
+  selectedCategory?: string;
+  onSelectCategory?: (category: string) => void;
+  categoryKey?: string;
 }
 
 const getTemplateIcon = (id: string) => {
@@ -44,6 +48,10 @@ export const TemplateSelectorPanel: React.FC<TemplateSelectorPanelProps> = ({
   isBusy = false,
   onSelectTemplate,
   disabled = false,
+  categories = [],
+  selectedCategory = "all",
+  onSelectCategory,
+  categoryKey = "all",
 }) => {
   const { lang, tr } = useI18n();
   const { isDesktopLayout, isTouchPrimary, viewportWidth } = useAdaptiveLayout();
@@ -53,6 +61,13 @@ export const TemplateSelectorPanel: React.FC<TemplateSelectorPanelProps> = ({
   const itemsPerPage = viewportWidth < 640 ? 1 : viewportWidth < 1024 ? 2 : 3;
   const maxIndex = Math.max(0, templates.length - itemsPerPage);
   const didDragRef = useRef(false);
+
+  useEffect(() => {
+    setCurrentIndex(0);
+    if (scrollContainerRef.current) {
+      scrollContainerRef.current.scrollTo({ left: 0, behavior: "smooth" });
+    }
+  }, [categoryKey]);
 
   useEffect(() => {
     if (currentIndex > maxIndex) {
@@ -429,17 +444,48 @@ export const TemplateSelectorPanel: React.FC<TemplateSelectorPanelProps> = ({
   return (
     <div className="h-full w-full flex flex-col gap-2.5 overflow-hidden">
       <div className="flex items-center justify-between gap-2 shrink-0">
-        <div className="flex items-center gap-2 min-w-0">
+        <div className="flex items-center gap-2 min-w-0 flex-1 overflow-hidden">
           <Sparkles className="h-4 w-4 text-blue-400 shrink-0" />
           <h2 className="text-xs font-bold tracking-wider text-slate-100 shrink-0">
-            {tr("分析模版", "Analysis Templates")}
+            {tr("分析模版", "Templates")}
           </h2>
-          {selectedTemplate && (
+          {categories.length > 1 && onSelectCategory ? (
+            <div className="flex items-center gap-1 overflow-x-auto scrollbar-hide rounded-lg border border-slate-800/80 bg-slate-950/60 p-0.5 min-w-0">
+              <button
+                type="button"
+                onClick={() => onSelectCategory("all")}
+                className={`shrink-0 h-5 px-2 rounded-md text-[10px] font-bold transition-all cursor-pointer ${
+                  selectedCategory === "all"
+                    ? "bg-blue-600 text-white shadow-xs"
+                    : "text-slate-400 hover:text-slate-200"
+                }`}
+              >
+                {tr("全部", "All")}
+              </button>
+              {categories.map((cat) => {
+                const active = selectedCategory === cat;
+                return (
+                  <button
+                    key={cat}
+                    type="button"
+                    onClick={() => onSelectCategory(cat)}
+                    className={`shrink-0 h-5 px-2 rounded-md text-[10px] font-bold transition-all cursor-pointer whitespace-nowrap ${
+                      active
+                        ? "bg-blue-600 text-white shadow-xs"
+                        : "text-slate-400 hover:text-slate-200"
+                    }`}
+                  >
+                    {localizeTemplateCategory(lang, cat)}
+                  </button>
+                );
+              })}
+            </div>
+          ) : selectedTemplate ? (
             <span className="truncate rounded-md bg-blue-950/50 border border-blue-800/40 px-2 py-0.5 text-[10px] font-semibold text-blue-300">
               {tr("当前：", "Current: ")}
               {localizeTemplateName(lang, selectedTemplate.id, selectedTemplate.name)}
             </span>
-          )}
+          ) : null}
         </div>
 
         <div className="flex items-center gap-1.5 shrink-0">

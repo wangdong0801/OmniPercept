@@ -1,4 +1,4 @@
-import React, { useState, useRef, useEffect } from "react";
+import React, { useState, useRef, useEffect, useMemo } from "react";
 import { AnimatePresence, motion } from "motion/react";
 import {
   Settings,
@@ -31,7 +31,9 @@ import {
   Download,
   FileJson,
   AlertCircle,
-  GripVertical
+  GripVertical,
+  Search,
+  Tag
 } from "lucide-react";
 import {
   AgentConfig,
@@ -46,9 +48,12 @@ import {
   saveAgents,
   saveSkills,
   saveSampleLibraries,
-  saveTemplates
+  saveTemplates,
+  DEFAULT_TEMPLATE_CATEGORIES,
+  inferTemplateCategory,
+  getOrderedTemplateCategories
 } from "../lib/configStore";
-import { useI18n, localizeTemplateName, localizeTemplateDesc, localizeResourceLabel } from "../lib/i18n";
+import { useI18n, localizeTemplateName, localizeTemplateDesc, localizeResourceLabel, localizeTemplateCategory } from "../lib/i18n";
 import { resolvePublicAssetUrl } from "../lib/assetUrl";
 
 interface OpsWorkbenchProps {
@@ -83,13 +88,98 @@ export const OpsWorkbench: React.FC<OpsWorkbenchProps> = ({ onConfigChanged }) =
   // Upload / Import Template Modal state
   const [showImportModal, setShowImportModal] = useState<boolean>(false);
   const [draggingTemplateId, setDraggingTemplateId] = useState<string | null>(null);
-  const [dragPointerPos, setDragPointerPos] = useState<{ x: number; y: number } | null>(null);
+  const [editingOrderTemplateId, setEditingOrderTemplateId] = useState<string | null>(null);
+  const [orderInputValue, setOrderInputValue] = useState<string>("");
+  const cancelOrderEditRef = useRef<boolean>(false);
+  const [selectedTemplateCategory, setSelectedTemplateCategory] = useState<string>("all");
+  const [templateSearchTerm, setTemplateSearchTerm] = useState<string>("");
+  const [templateTypeFilter, setTemplateTypeFilter] = useState<"all" | "image" | "video" | "multimodal" | "audio">("all");
+  const [importCategoryOverride, setImportCategoryOverride] = useState<string>("");
+  const [importOrderInput, setImportOrderInput] = useState<string>("");
   const draggingTemplateIdRef = useRef<string | null>(null);
+  const dragGhostRef = useRef<HTMLDivElement | null>(null);
+  const dragInitialPosRef = useRef<{ x: number; y: number }>({ x: 0, y: 0 });
+  const dragCleanupRef = useRef<(() => void) | null>(null);
   const templatesOrderRef = useRef<AnalysisTemplate[]>(configs.templates);
+
+  const agentsById = useMemo(
+    () => new Map(configs.agents.map((a) => [a.id, a])),
+    [configs.agents]
+  );
+  const samplesById = useMemo(
+    () => new Map(configs.samples.map((l) => [l.id, l])),
+    [configs.samples]
+  );
+
+  const templateCategories = useMemo(
+    () => getOrderedTemplateCategories(configs.templates),
+    [configs.templates]
+  );
+
+  const allCategorySuggestions = useMemo(() => {
+    const set = new Set<string>([...DEFAULT_TEMPLATE_CATEGORIES, ...templateCategories]);
+    return Array.from(set);
+  }, [templateCategories]);
+
+  const templateCategoryCounts = useMemo(() => {
+    const counts = new Map<string, number>();
+    configs.templates.forEach((t) => {
+      const cat = inferTemplateCategory(t);
+      counts.set(cat, (counts.get(cat) || 0) + 1);
+    });
+    return counts;
+  }, [configs.templates]);
+
+  const templateGlobalIndexMap = useMemo(() => {
+    const map = new Map<string, number>();
+    configs.templates.forEach((t, idx) => map.set(t.id, idx));
+    return map;
+  }, [configs.templates]);
+
+  const filteredTemplates = useMemo(() => {
+    const keyword = templateSearchTerm.trim().toLowerCase();
+    return configs.templates.filter((tmpl) => {
+      const cat = inferTemplateCategory(tmpl);
+      if (selectedTemplateCategory !== "all" && cat !== selectedTemplateCategory) {
+        return false;
+      }
+      if (templateTypeFilter !== "all" && tmpl.type !== templateTypeFilter) {
+        return false;
+      }
+      if (!keyword) return true;
+      const agentName = agentsById.get(tmpl.agentId)?.name || "";
+      const sampleName = tmpl.sampleLibraryId ? samplesById.get(tmpl.sampleLibraryId)?.name || "" : "";
+      const localizedName = localizeTemplateName(lang, tmpl.id, tmpl.name);
+      const localizedDesc = localizeTemplateDesc(lang, tmpl.id, tmpl.description);
+      const localizedCat = localizeTemplateCategory(lang, cat);
+      return (
+        tmpl.name.toLowerCase().includes(keyword) ||
+        tmpl.description.toLowerCase().includes(keyword) ||
+        localizedName.toLowerCase().includes(keyword) ||
+        localizedDesc.toLowerCase().includes(keyword) ||
+        cat.toLowerCase().includes(keyword) ||
+        localizedCat.toLowerCase().includes(keyword) ||
+        agentName.toLowerCase().includes(keyword) ||
+        sampleName.toLowerCase().includes(keyword)
+      );
+    });
+  }, [configs.templates, selectedTemplateCategory, templateTypeFilter, templateSearchTerm, agentsById, samplesById, lang]);
+
+  useEffect(() => {
+    if (selectedTemplateCategory !== "all" && !templateCategories.includes(selectedTemplateCategory)) {
+      setSelectedTemplateCategory("all");
+    }
+  }, [selectedTemplateCategory, templateCategories]);
 
   useEffect(() => {
     templatesOrderRef.current = configs.templates;
   }, [configs.templates]);
+
+  useEffect(() => {
+    return () => {
+      dragCleanupRef.current?.();
+    };
+  }, []);
 
   const commitTemplateOrder = (nextTemplates: AnalysisTemplate[], toastMsg?: string) => {
     localStorage.setItem("ultron_templates_custom_order", "true");
@@ -99,62 +189,186 @@ export const OpsWorkbench: React.FC<OpsWorkbenchProps> = ({ onConfigChanged }) =
     if (toastMsg) triggerNotification(toastMsg);
   };
 
-  // Pointer-based touch & mouse drag-and-drop reordering (works natively on Android Pad WebView)
+  const handleStartEditOrder = (templateId: string, currentIndex: number) => {
+    cancelOrderEditRef.current = false;
+    setEditingOrderTemplateId(templateId);
+    setOrderInputValue(String(currentIndex + 1));
+  };
+
+  const handleCommitOrderInput = (templateId: string) => {
+    if (cancelOrderEditRef.current) {
+      cancelOrderEditRef.current = false;
+      setEditingOrderTemplateId(null);
+      return;
+    }
+    const raw = orderInputValue.trim();
+    setEditingOrderTemplateId(null);
+    if (!raw) return;
+
+    const parsed = parseInt(raw, 10);
+    const currentList = [...templatesOrderRef.current];
+    if (Number.isNaN(parsed) || currentList.length <= 1) return;
+
+    const fromIdx = currentList.findIndex(t => t.id === templateId);
+    if (fromIdx === -1) return;
+
+    const clampedPos = Math.max(1, Math.min(currentList.length, parsed));
+    const toIdx = clampedPos - 1;
+    if (toIdx === fromIdx) return;
+
+    const [moved] = currentList.splice(fromIdx, 1);
+    currentList.splice(toIdx, 0, moved);
+    templatesOrderRef.current = currentList;
+    commitTemplateOrder(currentList);
+  };
+
+  // Pointer-based touch & mouse drag-and-drop reordering (GPU transform + rAF, zero React re-renders while moving)
   const handleStartTemplateDrag = (e: React.PointerEvent, templateId: string) => {
     e.preventDefault();
     e.stopPropagation();
+
+    dragCleanupRef.current?.();
+
+    const startX = e.clientX;
+    const startY = e.clientY;
+    dragInitialPosRef.current = { x: startX, y: startY };
     draggingTemplateIdRef.current = templateId;
     setDraggingTemplateId(templateId);
-    setDragPointerPos({ x: e.clientX, y: e.clientY });
+
+    // Find nearest vertically scrollable container for smooth edge auto-scrolling
+    let scrollParent: HTMLElement | null = e.currentTarget instanceof HTMLElement ? e.currentTarget.parentElement : null;
+    while (scrollParent) {
+      const style = window.getComputedStyle(scrollParent);
+      if (/(auto|scroll)/.test(style.overflowY) && scrollParent.scrollHeight > scrollParent.clientHeight) {
+        break;
+      }
+      scrollParent = scrollParent.parentElement;
+    }
+
+    const prevUserSelect = document.body.style.userSelect;
+    const prevCursor = document.body.style.cursor;
+    document.body.style.userSelect = "none";
+    document.body.style.cursor = "grabbing";
 
     let hasMoved = false;
+    let isActive = true;
+    let latestX = startX;
+    let latestY = startY;
+    let lastHitX = startX;
+    let lastHitY = startY;
+    let lastSwapTime = 0;
+    let rafId = 0;
+    const SWAP_COOLDOWN_MS = 160;
 
-    const handlePointerMove = (moveEvent: PointerEvent) => {
+    const runFrame = () => {
+      rafId = 0;
+      if (!isActive) return;
+
       const activeId = draggingTemplateIdRef.current;
       if (!activeId) return;
-      setDragPointerPos({ x: moveEvent.clientX, y: moveEvent.clientY });
 
-      const elements = document.elementsFromPoint(moveEvent.clientX, moveEvent.clientY);
-      const targetCard = elements.find(
-        (el) => el instanceof HTMLElement && el.dataset.templateCardId
-      ) as HTMLElement | undefined;
+      // 1. Update ghost card purely on GPU compositor thread (no React re-render, no layout thrash)
+      if (dragGhostRef.current) {
+        dragGhostRef.current.style.transform = `translate3d(${latestX}px, ${latestY}px, 0) translate(-50%, -50%) rotate(1.5deg) scale(1.03)`;
+      }
 
-      const targetId = targetCard?.dataset.templateCardId;
-      if (!targetId || targetId === activeId) return;
+      // 2. Smooth edge auto-scroll when dragging near top/bottom of scroll container
+      let didAutoScroll = false;
+      if (scrollParent) {
+        const rect = scrollParent.getBoundingClientRect();
+        const edgeZone = 68;
+        if (latestY < rect.top + edgeZone && scrollParent.scrollTop > 0) {
+          const speed = Math.ceil(((rect.top + edgeZone - latestY) / edgeZone) * 14);
+          scrollParent.scrollTop -= speed;
+          didAutoScroll = true;
+        } else if (
+          latestY > rect.bottom - edgeZone &&
+          scrollParent.scrollTop + scrollParent.clientHeight < scrollParent.scrollHeight
+        ) {
+          const speed = Math.ceil(((latestY - (rect.bottom - edgeZone)) / edgeZone) * 14);
+          scrollParent.scrollTop += speed;
+          didAutoScroll = true;
+        }
+      }
 
-      const currentList = [...templatesOrderRef.current];
-      const fromIdx = currentList.findIndex(t => t.id === activeId);
-      const toIdx = currentList.findIndex(t => t.id === targetId);
-      if (fromIdx === -1 || toIdx === -1 || fromIdx === toIdx) return;
+      // 3. Throttled hit-testing with swap cooldown to prevent boundary ping-pong jitter
+      const now = performance.now();
+      const movedEnough =
+        didAutoScroll ||
+        Math.abs(latestX - lastHitX) >= 4 ||
+        Math.abs(latestY - lastHitY) >= 4;
 
-      const [moved] = currentList.splice(fromIdx, 1);
-      currentList.splice(toIdx, 0, moved);
-      hasMoved = true;
-      templatesOrderRef.current = currentList;
-      setConfigs(prev => ({ ...prev, templates: currentList }));
+      if (movedEnough && now - lastSwapTime >= SWAP_COOLDOWN_MS) {
+        lastHitX = latestX;
+        lastHitY = latestY;
+
+        const elements = document.elementsFromPoint(latestX, latestY);
+        const targetCard = elements.find(
+          (el) => el instanceof HTMLElement && el.dataset.templateCardId
+        ) as HTMLElement | undefined;
+
+        const targetId = targetCard?.dataset.templateCardId;
+        if (targetId && targetId !== activeId) {
+          const currentList = [...templatesOrderRef.current];
+          const fromIdx = currentList.findIndex(t => t.id === activeId);
+          const toIdx = currentList.findIndex(t => t.id === targetId);
+          if (fromIdx !== -1 && toIdx !== -1 && fromIdx !== toIdx) {
+            const [moved] = currentList.splice(fromIdx, 1);
+            currentList.splice(toIdx, 0, moved);
+            hasMoved = true;
+            lastSwapTime = now;
+            templatesOrderRef.current = currentList;
+            setConfigs(prev => ({ ...prev, templates: currentList }));
+          }
+        }
+      }
+
+      if (didAutoScroll && isActive && !rafId) {
+        rafId = window.requestAnimationFrame(runFrame);
+      }
     };
 
-    const handlePointerUp = () => {
+    const scheduleFrame = () => {
+      if (!rafId && isActive) {
+        rafId = window.requestAnimationFrame(runFrame);
+      }
+    };
+
+    const handlePointerMove = (moveEvent: PointerEvent) => {
+      latestX = moveEvent.clientX;
+      latestY = moveEvent.clientY;
+      scheduleFrame();
+    };
+
+    const cleanup = () => {
+      if (!isActive) return;
+      isActive = false;
+      if (rafId) {
+        window.cancelAnimationFrame(rafId);
+        rafId = 0;
+      }
       window.removeEventListener("pointermove", handlePointerMove);
       window.removeEventListener("pointerup", handlePointerUp);
       window.removeEventListener("pointercancel", handlePointerUp);
+      document.body.style.userSelect = prevUserSelect;
+      document.body.style.cursor = prevCursor;
+      dragCleanupRef.current = null;
+    };
+
+    const handlePointerUp = () => {
+      cleanup();
 
       const finalId = draggingTemplateIdRef.current;
       draggingTemplateIdRef.current = null;
       setDraggingTemplateId(null);
-      setDragPointerPos(null);
 
       if (hasMoved && finalId) {
         const finalList = templatesOrderRef.current;
-        const finalIdx = finalList.findIndex(t => t.id === finalId);
-        const movedItem = finalList[finalIdx];
-        commitTemplateOrder(
-          finalList,
-          movedItem ? `已将「${movedItem.name}」调整至第 ${finalIdx + 1} 位` : "已更新模板顺序"
-        );
+        commitTemplateOrder(finalList);
       }
     };
 
+    dragCleanupRef.current = cleanup;
     window.addEventListener("pointermove", handlePointerMove, { passive: true });
     window.addEventListener("pointerup", handlePointerUp);
     window.addEventListener("pointercancel", handlePointerUp);
@@ -216,7 +430,7 @@ export const OpsWorkbench: React.FC<OpsWorkbenchProps> = ({ onConfigChanged }) =
         data: {
           id: "agent-custom-example",
           name: "现场安全巡检专家 Agent",
-          model: "qwen3.7-plus",
+          model: "qwen4-max",
           systemInstruction: "你是一个专业的工业现场视觉巡检专家，请客观识别画面中的设备状态、安全防护佩戴合规性与潜在隐患，并给出结构化结论。",
           temperature: 0.1
         }
@@ -443,10 +657,15 @@ export const OpsWorkbench: React.FC<OpsWorkbenchProps> = ({ onConfigChanged }) =
       ? configs.samples.find(l => l.id === tmpl.sampleLibraryId) || null
       : null;
 
+    const exportedTemplate: AnalysisTemplate = {
+      ...tmpl,
+      category: inferTemplateCategory(tmpl),
+    };
+
     const bundle = {
       schemaVersion: "1.0",
       exportedAt: new Date().toISOString(),
-      template: tmpl,
+      template: exportedTemplate,
       ...(linkedAgent ? { agent: linkedAgent } : {}),
       ...(linkedSkills.length > 0 ? { skills: linkedSkills } : {}),
       ...(linkedSampleLibrary ? { sampleLibrary: linkedSampleLibrary } : {}),
@@ -472,6 +691,7 @@ export const OpsWorkbench: React.FC<OpsWorkbenchProps> = ({ onConfigChanged }) =
         id: "custom-template-example",
         name: "自定义巡检场景示例",
         description: "分析要点：目标设备状态、异常痕迹与合规性检查",
+        category: "工业设备巡检",
         type: "image",
         agentId: configs.agents[0]?.id || "agent-custom-example",
         skillIds: configs.skills[0] ? [configs.skills[0].id] : [],
@@ -484,7 +704,7 @@ export const OpsWorkbench: React.FC<OpsWorkbenchProps> = ({ onConfigChanged }) =
       agent: {
         id: "agent-custom-example",
         name: "自定义研判专家 Agent",
-        model: "qwen3.7-plus",
+        model: "qwen4-max",
         systemInstruction: "你是一个专业的工业现场视觉巡检专家，请客观准确地输出检测结论与处置建议。",
         temperature: 0.1
       },
@@ -534,6 +754,7 @@ export const OpsWorkbench: React.FC<OpsWorkbenchProps> = ({ onConfigChanged }) =
             id: typeof item.id === "string" && item.id.trim() ? item.id.trim() : `tmpl-import-${Date.now()}-${index}`,
             name: item.name.trim(),
             description: typeof item.description === "string" ? item.description : "",
+            ...(typeof item.category === "string" && item.category.trim() ? { category: item.category.trim() } : {}),
             type: (["image", "video", "audio", "multimodal"].includes(item.type) ? item.type : "image") as AnalysisTemplate["type"],
             agentId: typeof item.agentId === "string" ? item.agentId : (configs.agents[0]?.id || ""),
             skillIds: Array.isArray(item.skillIds) ? item.skillIds.filter((s: any) => typeof s === "string") : [],
@@ -631,14 +852,37 @@ export const OpsWorkbench: React.FC<OpsWorkbenchProps> = ({ onConfigChanged }) =
     });
 
     const mergedTemplates = [...configs.templates];
-    parsedImportBundle.templates.forEach((t) => {
-      const idx = mergedTemplates.findIndex(x => x.id === t.id);
-      if (idx >= 0) {
-        mergedTemplates[idx] = t;
-      } else {
-        mergedTemplates.unshift(t);
+    const customImportCat = importCategoryOverride.trim();
+    const parsedOrder = importOrderInput.trim() ? parseInt(importOrderInput.trim(), 10) : NaN;
+    const normalizedImportedTemplates: AnalysisTemplate[] = parsedImportBundle.templates.map((rawTmpl) => ({
+      ...rawTmpl,
+      category: customImportCat || (rawTmpl.category?.trim() ? rawTmpl.category.trim() : inferTemplateCategory(rawTmpl)),
+    }));
+
+    if (!Number.isNaN(parsedOrder)) {
+      // 指定展示序号时：先移除同 ID 旧记录（若有），再按原顺序插入到目标位置，该位置及之后的原有模板依次顺延
+      const importedIds = new Set(normalizedImportedTemplates.map((t) => t.id));
+      const remaining = mergedTemplates.filter((t) => !importedIds.has(t.id));
+      const clampedIdx = Math.max(0, Math.min(remaining.length, parsedOrder - 1));
+      remaining.splice(clampedIdx, 0, ...normalizedImportedTemplates);
+      mergedTemplates.splice(0, mergedTemplates.length, ...remaining);
+      localStorage.setItem("ultron_templates_custom_order", "true");
+    } else {
+      // 未指定序号：同 ID 原地更新，新模板按顺序插入最前面
+      const newTemplates: AnalysisTemplate[] = [];
+      normalizedImportedTemplates.forEach((t) => {
+        const idx = mergedTemplates.findIndex((x) => x.id === t.id);
+        if (idx >= 0) {
+          mergedTemplates[idx] = t;
+        } else {
+          newTemplates.push(t);
+        }
+      });
+      if (newTemplates.length > 0) {
+        mergedTemplates.unshift(...newTemplates);
+        localStorage.setItem("ultron_templates_custom_order", "true");
       }
-    });
+    }
 
     saveAgents(mergedAgents);
     saveSkills(mergedSkills);
@@ -658,6 +902,8 @@ export const OpsWorkbench: React.FC<OpsWorkbenchProps> = ({ onConfigChanged }) =
     setParsedImportBundle(null);
     setImportFileName("");
     setImportError(null);
+    setImportCategoryOverride("");
+    setImportOrderInput("");
     triggerNotification(`成功导入 ${importedCount} 个分析模板，已可直接选用！`);
   };
 
@@ -673,10 +919,12 @@ export const OpsWorkbench: React.FC<OpsWorkbenchProps> = ({ onConfigChanged }) =
   // 1. Template form state
   const [editingTemplateId, setEditingTemplateId] = useState<string | null>(null);
   const [isAddingTemplate, setIsAddingTemplate] = useState<boolean>(false);
+  const [templateOrderInput, setTemplateOrderInput] = useState<string>("");
   const [templateForm, setTemplateForm] = useState<Partial<AnalysisTemplate>>({
     id: "",
     name: "",
     description: "",
+    category: "",
     type: "image",
     agentId: "",
     skillIds: [],
@@ -1289,6 +1537,7 @@ export const OpsWorkbench: React.FC<OpsWorkbenchProps> = ({ onConfigChanged }) =
   const handleStartEditTemplate = (tmpl: AnalysisTemplate) => {
     const initializedTmpl = {
       ...tmpl,
+      category: inferTemplateCategory(tmpl),
       connections: tmpl.connections || [
         { from: "input", to: "skills" },
         { from: "skills", to: "sample" },
@@ -1296,7 +1545,9 @@ export const OpsWorkbench: React.FC<OpsWorkbenchProps> = ({ onConfigChanged }) =
         { from: "agent", to: "output" }
       ]
     };
+    const currentIdx = configs.templates.findIndex(t => t.id === tmpl.id);
     setTemplateForm(initializedTmpl);
+    setTemplateOrderInput(currentIdx >= 0 ? String(currentIdx + 1) : "");
     initializeCanvasNodes(initializedTmpl);
     setEditingTemplateId(tmpl.id);
     setIsAddingTemplate(false);
@@ -1307,6 +1558,7 @@ export const OpsWorkbench: React.FC<OpsWorkbenchProps> = ({ onConfigChanged }) =
       id: `scenario-${Date.now()}`,
       name: "新增生产安全研判场景",
       description: "关于如何运用多源多模态手段，对该场景下的工业安全状况或设备声音进行深度研判...",
+      category: "",
       type: "image",
       agentId: configs.agents[0]?.id || "",
       skillIds: [],
@@ -1323,6 +1575,7 @@ export const OpsWorkbench: React.FC<OpsWorkbenchProps> = ({ onConfigChanged }) =
       ]
     };
     setTemplateForm(newTmpl);
+    setTemplateOrderInput("");
     initializeCanvasNodes(newTmpl);
     setIsAddingTemplate(true);
     setEditingTemplateId(null);
@@ -1336,6 +1589,7 @@ export const OpsWorkbench: React.FC<OpsWorkbenchProps> = ({ onConfigChanged }) =
 
     const finalTmpl: AnalysisTemplate = {
       ...(templateForm as AnalysisTemplate),
+      category: (templateForm.category || "").trim() || inferTemplateCategory(templateForm),
       nodes: canvasNodes,
       agentId: firstAgentNode?.agentId || templateForm.agentId || configs.agents[0]?.id || "",
       skillIds: aggregatedSkillIds,
@@ -1348,21 +1602,38 @@ export const OpsWorkbench: React.FC<OpsWorkbenchProps> = ({ onConfigChanged }) =
       return;
     }
 
+    const parsedOrder = templateOrderInput.trim() ? parseInt(templateOrderInput.trim(), 10) : NaN;
     let updatedList = [...configs.templates];
     if (isAddingTemplate) {
       if (configs.templates.some(t => t.id === finalTmpl.id)) {
         alert("ID已存在，请更换！");
         return;
       }
-      updatedList.push(finalTmpl);
+      if (!Number.isNaN(parsedOrder)) {
+        const clampedIdx = Math.max(0, Math.min(updatedList.length, parsedOrder - 1));
+        updatedList.splice(clampedIdx, 0, finalTmpl);
+        localStorage.setItem("ultron_templates_custom_order", "true");
+      } else {
+        updatedList.push(finalTmpl);
+      }
     } else {
       updatedList = updatedList.map(t => t.id === editingTemplateId ? finalTmpl : t);
+      if (!Number.isNaN(parsedOrder)) {
+        const fromIdx = updatedList.findIndex(t => t.id === editingTemplateId);
+        const clampedIdx = Math.max(0, Math.min(updatedList.length - 1, parsedOrder - 1));
+        if (fromIdx !== -1 && clampedIdx !== fromIdx) {
+          const [moved] = updatedList.splice(fromIdx, 1);
+          updatedList.splice(clampedIdx, 0, moved);
+          localStorage.setItem("ultron_templates_custom_order", "true");
+        }
+      }
     }
 
     saveTemplates(updatedList);
     syncAndNotify({ ...configs, templates: updatedList });
     setEditingTemplateId(null);
     setIsAddingTemplate(false);
+    setTemplateOrderInput("");
     triggerNotification("业务分析模板已成功封包！已立刻供用户调用");
   };
 
@@ -1518,6 +1789,8 @@ export const OpsWorkbench: React.FC<OpsWorkbenchProps> = ({ onConfigChanged }) =
                   setImportError(null);
                   setParsedImportBundle(null);
                   setImportFileName("");
+                  setImportCategoryOverride("");
+                  setImportOrderInput("");
                   setShowImportModal(true);
                 }}
                 className="bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-700 text-xs font-bold py-2 px-3 rounded-xl flex items-center gap-1.5 transition-all active:scale-95 cursor-pointer"
@@ -1606,59 +1879,223 @@ export const OpsWorkbench: React.FC<OpsWorkbenchProps> = ({ onConfigChanged }) =
       {activeSubTab === "templates" && (
         <div className="space-y-4 animate-in fade-in duration-300">
           {!editingTemplateId && !isAddingTemplate ? (
-            <div>
-              <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-3.5">
-                {configs.templates.map((tmpl, tmplIndex) => {
-                  const associatedAgent = configs.agents.find(a => a.id === tmpl.agentId);
-                  const linkedSkillsCount = tmpl.skillIds?.length || 0;
-                  const linkedLibrary = configs.samples.find(l => l.id === tmpl.sampleLibraryId);
-                  const isDraggingThis = draggingTemplateId === tmpl.id;
+            <div className="space-y-3.5">
+              {/* Category Pills + Search + Modality Filter Toolbar */}
+              <div className="rounded-2xl border border-slate-800/80 bg-slate-950/60 px-3.5 py-2.5 flex flex-wrap items-center justify-between gap-2.5">
+                {/* Left: Business Category Pills */}
+                <div className="flex flex-wrap items-center gap-1.5 min-w-0">
+                  <button
+                    type="button"
+                    onClick={() => setSelectedTemplateCategory("all")}
+                    className={`h-7 px-2.5 rounded-lg text-[11px] font-bold flex items-center gap-1.5 transition-all cursor-pointer border ${
+                      selectedTemplateCategory === "all"
+                        ? "bg-blue-600 text-white border-blue-500/60 shadow-sm shadow-blue-900/30"
+                        : "bg-slate-900/70 text-slate-400 border-slate-800 hover:text-slate-200 hover:border-slate-700"
+                    }`}
+                  >
+                    <span>{tr("全部", "All")}</span>
+                    <span className={`font-mono text-[10px] px-1 rounded ${selectedTemplateCategory === "all" ? "bg-blue-500/50 text-white" : "bg-slate-800 text-slate-400"}`}>
+                      {configs.templates.length}
+                    </span>
+                  </button>
 
-                  return (
-                    <motion.div
-                      key={tmpl.id}
-                      layout="position"
-                      transition={{ type: "spring", stiffness: 420, damping: 32 }}
-                      data-template-card-id={tmpl.id}
-                      className={`group bg-slate-900/50 backdrop-blur-sm border p-4 rounded-2xl flex flex-col justify-between hover:border-blue-500/40 hover:bg-slate-900/80 transition-colors duration-200 relative overflow-hidden ${
-                        isDraggingThis
-                          ? "border-dashed border-blue-400/80 bg-blue-950/20 opacity-40 scale-[0.98]"
-                          : "border-slate-800/80"
-                      }`}
-                    >
-                      <div className="space-y-3 relative z-10">
-                        <div className="flex items-center justify-between gap-2">
-                          <span className={`text-[10px] font-bold px-2 py-0.5 rounded-md border ${
-                            tmpl.type === "video"
-                              ? "bg-indigo-500/15 text-indigo-300 border-indigo-500/30"
-                              : tmpl.type === "audio"
-                                ? "bg-sky-500/15 text-sky-300 border-sky-500/30"
-                                : tmpl.type === "multimodal"
-                                  ? "bg-purple-500/15 text-purple-300 border-purple-500/30"
-                                  : "bg-emerald-500/10 text-emerald-400 border-emerald-500/20"
-                            }`}>
-                            {tmpl.type === "video"
-                              ? tr("视频识别", "Video")
-                              : tmpl.type === "audio"
-                                ? tr("音频识别", "Audio")
-                                : tmpl.type === "multimodal"
-                                  ? tr("视频 · 音频识别", "Video · Audio")
-                                  : tr("图像识别", "Image")}
-                          </span>
+                  {templateCategories.map((cat) => {
+                    const active = selectedTemplateCategory === cat;
+                    const count = templateCategoryCounts.get(cat) || 0;
+                    return (
+                      <button
+                        key={cat}
+                        type="button"
+                        onClick={() => setSelectedTemplateCategory(cat)}
+                        className={`h-7 px-2.5 rounded-lg text-[11px] font-bold flex items-center gap-1.5 transition-all cursor-pointer border ${
+                          active
+                            ? "bg-blue-600 text-white border-blue-500/60 shadow-sm shadow-blue-900/30"
+                            : "bg-slate-900/70 text-slate-400 border-slate-800 hover:text-slate-200 hover:border-slate-700"
+                        }`}
+                      >
+                        <span>{localizeTemplateCategory(lang, cat)}</span>
+                        <span className={`font-mono text-[10px] px-1 rounded ${active ? "bg-blue-500/50 text-white" : "bg-slate-800 text-slate-400"}`}>
+                          {count}
+                        </span>
+                      </button>
+                    );
+                  })}
+                </div>
 
-                          {/* Touch & Mouse Drag Handle */}
+                {/* Right: Search + Recognition Type Filter */}
+                <div className="flex flex-wrap items-center gap-2 ml-auto">
+                  <div className="relative w-44 sm:w-52">
+                    <Search className="absolute left-2.5 top-1/2 -translate-y-1/2 h-3.5 w-3.5 text-slate-500 pointer-events-none" />
+                    <input
+                      type="text"
+                      value={templateSearchTerm}
+                      onChange={(e) => setTemplateSearchTerm(e.target.value)}
+                      placeholder={tr("搜索模板名称、Agent...", "Search templates, agents...")}
+                      className="w-full h-7 rounded-lg border border-slate-800 bg-slate-900/80 pl-8 pr-6 text-[11px] text-slate-200 placeholder:text-slate-500 focus:border-blue-500/60 focus:outline-none"
+                    />
+                    {templateSearchTerm && (
+                      <button
+                        type="button"
+                        onClick={() => setTemplateSearchTerm("")}
+                        className="absolute right-1.5 top-1/2 -translate-y-1/2 text-slate-500 hover:text-slate-200 cursor-pointer"
+                        title={tr("清空搜索", "Clear search")}
+                      >
+                        <X className="h-3 w-3" />
+                      </button>
+                    )}
+                  </div>
+
+                  <div className="flex items-center rounded-lg border border-slate-800 bg-slate-900/80 p-0.5 text-[10.5px] font-semibold">
+                    {(
+                      [
+                        { id: "all", label: tr("全部类型", "All Types") },
+                        { id: "image", label: tr("图像", "Image") },
+                        { id: "video", label: tr("视频", "Video") },
+                        { id: "multimodal", label: tr("音视频", "Multi") },
+                      ] as const
+                    ).map((opt) => (
+                      <button
+                        key={opt.id}
+                        type="button"
+                        onClick={() => setTemplateTypeFilter(opt.id)}
+                        className={`h-6 px-2 rounded-md transition-all cursor-pointer ${
+                          templateTypeFilter === opt.id
+                            ? "bg-slate-700 text-white shadow-xs"
+                            : "text-slate-400 hover:text-slate-200"
+                        }`}
+                      >
+                        {opt.label}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+              </div>
+
+              {filteredTemplates.length === 0 ? (
+                <div className="rounded-2xl border border-dashed border-slate-800 bg-slate-950/40 py-14 text-center space-y-2.5">
+                  <div className="text-xs font-bold text-slate-300">
+                    {tr("未找到符合条件的分析模板", "No matching analysis templates found")}
+                  </div>
+                  <p className="text-[11px] text-slate-500">
+                    {tr("可以尝试切换业务分类、识别类型或清空搜索关键词", "Try switching category, type filter, or clearing search")}
+                  </p>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setSelectedTemplateCategory("all");
+                      setTemplateTypeFilter("all");
+                      setTemplateSearchTerm("");
+                    }}
+                    className="mt-1 inline-flex items-center gap-1.5 rounded-lg border border-blue-500/40 bg-blue-600/20 hover:bg-blue-600/30 px-3 py-1.5 text-[11px] font-bold text-blue-300 cursor-pointer transition-colors"
+                  >
+                    {tr("重置筛选", "Reset Filters")}
+                  </button>
+                </div>
+              ) : (
+                <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-3.5">
+                  {filteredTemplates.map((tmpl) => {
+                    const tmplIndex = templateGlobalIndexMap.get(tmpl.id) ?? 0;
+                    const tmplCategory = inferTemplateCategory(tmpl);
+                    const associatedAgent = agentsById.get(tmpl.agentId);
+                    const linkedSkillsCount = tmpl.skillIds?.length || 0;
+                    const linkedLibrary = tmpl.sampleLibraryId ? samplesById.get(tmpl.sampleLibraryId) : undefined;
+                    const isDraggingThis = draggingTemplateId === tmpl.id;
+
+                    return (
+                      <motion.div
+                        key={tmpl.id}
+                        layout="position"
+                        transition={{ type: "spring", stiffness: 500, damping: 38, mass: 0.8 }}
+                        data-template-card-id={tmpl.id}
+                        className={`group bg-slate-900/75 border p-4 rounded-2xl flex flex-col justify-between hover:border-blue-500/40 hover:bg-slate-900/90 transition-colors duration-200 relative overflow-hidden ${
+                          isDraggingThis
+                            ? "border-dashed border-blue-400/80 bg-blue-950/25 opacity-40 scale-[0.98]"
+                            : "border-slate-800/80"
+                        }`}
+                      >
+                        <div className="space-y-3 relative z-10">
+                          <div className="flex items-center justify-between gap-2">
+                            <div className="flex items-center gap-1.5 min-w-0">
+                              <span className={`shrink-0 text-[10px] font-bold px-2 py-0.5 rounded-md border ${
+                                tmpl.type === "video"
+                                  ? "bg-indigo-500/15 text-indigo-300 border-indigo-500/30"
+                                  : tmpl.type === "audio"
+                                    ? "bg-sky-500/15 text-sky-300 border-sky-500/30"
+                                    : tmpl.type === "multimodal"
+                                      ? "bg-purple-500/15 text-purple-300 border-purple-500/30"
+                                      : "bg-emerald-500/10 text-emerald-400 border-emerald-500/20"
+                                }`}>
+                                {tmpl.type === "video"
+                                  ? tr("视频识别", "Video")
+                                  : tmpl.type === "audio"
+                                    ? tr("音频识别", "Audio")
+                                    : tmpl.type === "multimodal"
+                                      ? tr("视频 · 音频识别", "Video · Audio")
+                                      : tr("图像识别", "Image")}
+                              </span>
+                              <span
+                                className="truncate text-[10px] font-semibold px-2 py-0.5 rounded-md bg-blue-500/10 text-blue-300/90 border border-blue-500/20"
+                                title={localizeTemplateCategory(lang, tmplCategory)}
+                              >
+                                {localizeTemplateCategory(lang, tmplCategory)}
+                              </span>
+                            </div>
+
+                          {/* Editable Sequence Number + Touch & Mouse Drag Handle */}
                           <div
-                            onPointerDown={(e) => handleStartTemplateDrag(e, tmpl.id)}
-                            className={`touch-none select-none flex items-center gap-1 px-2 py-1 rounded-lg border text-[10px] font-mono font-bold transition-colors cursor-grab active:cursor-grabbing ${
+                            className={`flex items-center rounded-lg border text-[10px] font-mono font-bold transition-colors overflow-hidden ${
                               isDraggingThis
                                 ? "bg-blue-600/30 border-blue-400 text-blue-200"
-                                : "bg-slate-950/70 border-slate-800 text-slate-400 hover:text-slate-200 hover:border-blue-500/40"
+                                : "bg-slate-950/70 border-slate-800 text-slate-400 hover:border-blue-500/40"
                             }`}
-                            title={tr("按住拖动调整顺序", "Drag to reorder")}
                           >
-                            <GripVertical className="h-3.5 w-3.5 text-slate-500" />
-                            <span>#{tmplIndex + 1}</span>
-                            <span className="font-sans text-[10px] font-medium text-slate-500">{tr("拖动", "Drag")}</span>
+                            {editingOrderTemplateId === tmpl.id ? (
+                              <div className="flex items-center px-1.5 py-0.5 bg-slate-900/90">
+                                <span className="text-blue-400 mr-0.5">#</span>
+                                <input
+                                  type="text"
+                                  inputMode="numeric"
+                                  autoFocus
+                                  value={orderInputValue}
+                                  onFocus={(e) => e.currentTarget.select()}
+                                  onChange={(e) => setOrderInputValue(e.target.value.replace(/\D/g, ""))}
+                                  onBlur={() => handleCommitOrderInput(tmpl.id)}
+                                  onKeyDown={(e) => {
+                                    if (e.key === "Enter") {
+                                      e.currentTarget.blur();
+                                    } else if (e.key === "Escape") {
+                                      cancelOrderEditRef.current = true;
+                                      setEditingOrderTemplateId(null);
+                                    }
+                                  }}
+                                  className="w-8 bg-transparent text-center text-[10px] font-mono font-bold text-white outline-none"
+                                  aria-label={tr("输入目标序号", "Enter target position")}
+                                />
+                              </div>
+                            ) : (
+                              <button
+                                type="button"
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  handleStartEditOrder(tmpl.id, tmplIndex);
+                                }}
+                                className="px-2 py-1 text-slate-300 hover:text-blue-300 hover:bg-blue-500/15 transition-colors cursor-text"
+                                title={tr(`点击输入序号调整位置 (1-${configs.templates.length})`, `Click to type order (1-${configs.templates.length})`)}
+                              >
+                                #{tmplIndex + 1}
+                              </button>
+                            )}
+
+                            <span className="h-3.5 w-px bg-slate-800 shrink-0" />
+
+                            <div
+                              onPointerDown={(e) => handleStartTemplateDrag(e, tmpl.id)}
+                              className="touch-none select-none flex items-center gap-1 px-2 py-1 text-slate-400 hover:text-slate-200 cursor-grab active:cursor-grabbing"
+                              title={tr("按住拖动调整顺序", "Drag to reorder")}
+                            >
+                              <GripVertical className="h-3.5 w-3.5 text-slate-500" />
+                              <span className="font-sans text-[10px] font-medium text-slate-500">{tr("拖动", "Drag")}</span>
+                            </div>
                           </div>
                         </div>
 
@@ -1720,10 +2157,11 @@ export const OpsWorkbench: React.FC<OpsWorkbenchProps> = ({ onConfigChanged }) =
                           {tr("参数装调", "Configure")}
                         </button>
                       </div>
-                    </motion.div>
-                  );
-                })}
-              </div>
+                      </motion.div>
+                    );
+                  })}
+                </div>
+              )}
             </div>
           ) : (
             // Visual Drag-and-Drop Flowchart Editor Workspace
@@ -1800,7 +2238,7 @@ export const OpsWorkbench: React.FC<OpsWorkbenchProps> = ({ onConfigChanged }) =
                   </div>
                   第一步：配置分析场景基本信息
                 </div>
-                <div className="grid grid-cols-1 md:grid-cols-12 gap-6">
+                <div className="grid grid-cols-1 md:grid-cols-12 gap-5">
                   <div className="md:col-span-3 space-y-2">
                     <label className="text-[10px] text-slate-500 font-black uppercase tracking-[0.15em]">唯一标识 ID</label>
                     <input
@@ -1812,7 +2250,7 @@ export const OpsWorkbench: React.FC<OpsWorkbenchProps> = ({ onConfigChanged }) =
                       placeholder="如: factory-hazard-custom"
                     />
                   </div>
-                  <div className="md:col-span-3 space-y-2">
+                  <div className="md:col-span-4 space-y-2">
                     <label className="text-[10px] text-slate-500 font-black uppercase tracking-[0.15em]">分析模板名称</label>
                     <input
                       type="text"
@@ -1822,7 +2260,67 @@ export const OpsWorkbench: React.FC<OpsWorkbenchProps> = ({ onConfigChanged }) =
                       placeholder="如: 安全通道阻碍物检测"
                     />
                   </div>
-                  <div className="md:col-span-6 space-y-2">
+                  <div className="md:col-span-3 space-y-2">
+                    <label className="text-[10px] text-slate-500 font-black uppercase tracking-[0.15em] flex items-center gap-1.5">
+                      <Tag className="h-3 w-3 text-blue-400" />
+                      所属业务分类
+                    </label>
+                    <input
+                      type="text"
+                      list="ops-template-category-suggestions"
+                      value={templateForm.category || ""}
+                      onChange={(e) => setTemplateForm({ ...templateForm, category: e.target.value })}
+                      className="w-full bg-slate-950/80 border border-white/5 rounded-xl p-3 text-xs text-slate-100 font-bold focus:outline-none focus:border-blue-500/50 focus:ring-4 focus:ring-blue-500/5 transition-all placeholder:text-slate-600"
+                      placeholder="请选择或输入新分类"
+                    />
+                    <datalist id="ops-template-category-suggestions">
+                      {allCategorySuggestions.map((cat) => (
+                        <option key={cat} value={cat} />
+                      ))}
+                    </datalist>
+                    <div className="flex flex-wrap items-center gap-1 pt-0.5">
+                      {allCategorySuggestions.map((cat) => {
+                        const isPicked = (templateForm.category || "").trim() === cat;
+                        return (
+                          <button
+                            key={cat}
+                            type="button"
+                            onClick={() => setTemplateForm({ ...templateForm, category: isPicked ? "" : cat })}
+                            className={`rounded-md px-2 py-0.5 text-[10px] font-semibold border transition-colors cursor-pointer ${
+                              isPicked
+                                ? "bg-blue-600/25 border-blue-500/50 text-blue-300"
+                                : "bg-slate-900/70 border-slate-800 text-slate-400 hover:text-slate-200"
+                            }`}
+                          >
+                            {cat}
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </div>
+                  <div className="md:col-span-2 space-y-2">
+                    <label className="text-[10px] text-slate-500 font-black uppercase tracking-[0.15em]">
+                      排序序号
+                    </label>
+                    <input
+                      type="text"
+                      inputMode="numeric"
+                      value={templateOrderInput}
+                      onChange={(e) => setTemplateOrderInput(e.target.value.replace(/\D/g, ""))}
+                      className="w-full bg-slate-950/80 border border-white/5 rounded-xl p-3 text-xs text-slate-100 font-mono font-bold focus:outline-none focus:border-blue-500/50 focus:ring-4 focus:ring-blue-500/5 transition-all placeholder:text-slate-600"
+                      placeholder={
+                        isAddingTemplate
+                          ? `留空排末尾 (1-${configs.templates.length + 1})`
+                          : `1-${configs.templates.length}`
+                      }
+                    />
+                    <div className="text-[10px] text-slate-500">
+                      {isAddingTemplate
+                        ? `可选填 1 ~ ${configs.templates.length + 1}`
+                        : `当前范围 1 ~ ${configs.templates.length}`}
+                    </div>
+                  </div>
+                  <div className="md:col-span-12 space-y-2">
                     <label className="text-[10px] text-slate-500 font-black uppercase tracking-[0.15em]">业务诊断场景描述</label>
                     <input
                       type="text"
@@ -3988,23 +4486,87 @@ export const OpsWorkbench: React.FC<OpsWorkbenchProps> = ({ onConfigChanged }) =
                       </span>
                     </div>
                     <div className="max-h-32 overflow-y-auto space-y-1.5 custom-scrollbar">
-                      {parsedImportBundle.templates.map((t) => (
-                        <div
-                          key={t.id}
-                          className="flex items-center justify-between gap-2 rounded-lg bg-slate-950/60 border border-slate-800/80 px-2.5 py-1.5 text-[11px]"
-                        >
-                          <span className="font-bold text-slate-100 truncate">{t.name}</span>
-                          <span className="shrink-0 text-[10px] px-1.5 py-0.5 rounded bg-blue-500/15 text-blue-300 border border-blue-500/20">
-                            {t.type === "video"
-                              ? "视频识别"
-                              : t.type === "audio"
-                                ? "音频识别"
-                                : t.type === "multimodal"
-                                  ? "视频 · 音频识别"
-                                  : "图像识别"}
-                          </span>
+                      {parsedImportBundle.templates.map((t) => {
+                        const effectiveCat = importCategoryOverride.trim() || t.category?.trim() || inferTemplateCategory(t);
+                        return (
+                          <div
+                            key={t.id}
+                            className="flex items-center justify-between gap-2 rounded-lg bg-slate-950/60 border border-slate-800/80 px-2.5 py-1.5 text-[11px]"
+                          >
+                            <span className="font-bold text-slate-100 truncate">{t.name}</span>
+                            <div className="flex items-center gap-1.5 shrink-0">
+                              <span className="text-[10px] px-1.5 py-0.5 rounded bg-slate-800/90 text-slate-300 border border-slate-700/80">
+                                {effectiveCat}
+                              </span>
+                              <span className="text-[10px] px-1.5 py-0.5 rounded bg-blue-500/15 text-blue-300 border border-blue-500/20">
+                                {t.type === "video"
+                                  ? "视频识别"
+                                  : t.type === "audio"
+                                    ? "音频识别"
+                                    : t.type === "multimodal"
+                                      ? "视频 · 音频识别"
+                                      : "图像识别"}
+                              </span>
+                            </div>
+                          </div>
+                        );
+                      })}
+                    </div>
+
+                    {/* Optional category & display order assignment for imported templates */}
+                    <div className="pt-2 border-t border-emerald-500/20 grid grid-cols-1 sm:grid-cols-12 gap-2.5">
+                      <div className="sm:col-span-8 space-y-1.5">
+                        <label className="text-[10.5px] font-bold text-emerald-200/90 flex items-center gap-1.5">
+                          <Tag className="h-3 w-3 text-emerald-400" />
+                          导入后归属分类（可选，留空保留原分类/自动归类）
+                        </label>
+                        <input
+                          type="text"
+                          list="ops-import-category-suggestions"
+                          value={importCategoryOverride}
+                          onChange={(e) => setImportCategoryOverride(e.target.value)}
+                          placeholder="选择已有分类或输入新分类名，如：农业病虫害"
+                          className="w-full rounded-lg border border-slate-700/80 bg-slate-950/80 px-2.5 py-1.5 text-[11px] text-slate-100 placeholder:text-slate-500 focus:border-blue-500 focus:outline-none"
+                        />
+                        <datalist id="ops-import-category-suggestions">
+                          {allCategorySuggestions.map((cat) => (
+                            <option key={cat} value={cat} />
+                          ))}
+                        </datalist>
+                        <div className="flex flex-wrap gap-1">
+                          {allCategorySuggestions.map((cat) => (
+                            <button
+                              key={cat}
+                              type="button"
+                              onClick={() => setImportCategoryOverride(cat)}
+                              className={`rounded px-2 py-0.5 text-[10px] font-semibold border transition-colors cursor-pointer ${
+                                importCategoryOverride.trim() === cat
+                                  ? "bg-blue-600/30 border-blue-400/60 text-blue-200"
+                                  : "bg-slate-900/80 border-slate-800 text-slate-400 hover:text-slate-200"
+                              }`}
+                            >
+                              {cat}
+                            </button>
+                          ))}
                         </div>
-                      ))}
+                      </div>
+
+                      <div className="sm:col-span-4 space-y-1.5">
+                        <label className="text-[10.5px] font-bold text-emerald-200/90 flex items-center gap-1.5">
+                          展示序号（可选）
+                        </label>
+                        <input
+                          type="text"
+                          inputMode="numeric"
+                          value={importOrderInput}
+                          onChange={(e) => setImportOrderInput(e.target.value.replace(/\D/g, ""))}
+                          placeholder={`留空排最前 (1-${configs.templates.length + parsedImportBundle.templates.length})`}
+                          className="w-full rounded-lg border border-slate-700/80 bg-slate-950/80 px-2.5 py-1.5 text-[11px] font-mono font-bold text-slate-100 placeholder:text-slate-500 focus:border-blue-500 focus:outline-none"
+                        />
+                        <p className="text-[10px] text-slate-400 leading-snug">
+                          填 N 则插入第 N 位，原第 N 位及之后模板自动后移
+                        </p>
+                      </div>
                     </div>
                   </div>
                 )}
@@ -4212,32 +4774,35 @@ export const OpsWorkbench: React.FC<OpsWorkbenchProps> = ({ onConfigChanged }) =
         )}
       </AnimatePresence>
 
-      {/* Floating Lifted Card Ghost (follows finger/cursor smoothly during drag) */}
-      {draggingTemplateId && dragPointerPos && (() => {
+      {/* Floating Lifted Card Ghost (GPU translate3d updated via ref in rAF; zero React re-renders during drag) */}
+      {draggingTemplateId && (() => {
         const draggedTmpl = configs.templates.find(t => t.id === draggingTemplateId);
         if (!draggedTmpl) return null;
         return (
           <div
-            className="fixed z-[200] pointer-events-none w-[260px] rounded-2xl bg-[#111827]/95 border border-blue-400/70 p-3.5 shadow-[0_20px_50px_rgba(37,99,235,0.45)] backdrop-blur-md -translate-x-1/2 -translate-y-1/2 rotate-[1.5deg] scale-105"
-            style={{ left: dragPointerPos.x, top: dragPointerPos.y }}
+            ref={dragGhostRef}
+            className="fixed left-0 top-0 z-[200] pointer-events-none will-change-transform w-[260px] rounded-2xl bg-[#111827]/95 border border-blue-400/70 p-3.5 shadow-[0_18px_42px_rgba(37,99,235,0.4)]"
+            style={{
+              transform: `translate3d(${dragInitialPosRef.current.x}px, ${dragInitialPosRef.current.y}px, 0) translate(-50%, -50%) rotate(1.5deg) scale(1.03)`,
+            }}
           >
             <div className="flex items-center justify-between gap-2 mb-1.5">
               <span className="text-[10px] font-bold px-2 py-0.5 rounded-md bg-blue-500/20 text-blue-300 border border-blue-400/30">
                 {draggedTmpl.type === "video"
-                  ? "视频识别"
+                  ? tr("视频识别", "Video")
                   : draggedTmpl.type === "audio"
-                    ? "音频识别"
+                    ? tr("音频识别", "Audio")
                     : draggedTmpl.type === "multimodal"
-                      ? "视频 · 音频识别"
-                      : "图像识别"}
+                      ? tr("视频 · 音频识别", "Video · Audio")
+                      : tr("图像识别", "Image")}
               </span>
               <span className="flex items-center gap-1 text-[10px] font-bold text-blue-300">
                 <GripVertical className="h-3.5 w-3.5" />
-                移动中
+                {tr("移动中", "Moving")}
               </span>
             </div>
-            <div className="text-xs font-bold text-white truncate">{draggedTmpl.name}</div>
-            <p className="text-[10px] text-slate-400 line-clamp-1 mt-0.5">{draggedTmpl.description}</p>
+            <div className="text-xs font-bold text-white truncate">{localizeTemplateName(lang, draggedTmpl.id, draggedTmpl.name)}</div>
+            <p className="text-[10px] text-slate-400 line-clamp-1 mt-0.5">{localizeTemplateDesc(lang, draggedTmpl.id, draggedTmpl.description)}</p>
           </div>
         );
       })()}

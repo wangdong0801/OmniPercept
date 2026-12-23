@@ -28,6 +28,31 @@ import { useAdaptiveLayout } from "../../lib/useAdaptiveLayout";
 
 const DEFAULT_STREAM_URL = "ezopen://open.ys7.com/GG1317579/1.hd.live";
 
+// 全局自增播放器容器 ID 序号 + 异步销毁串行化锁：
+// 避免页面/模式快速切换时，旧 EZUIKit 实例的异步 destroy()（清理 window.EZUIKit[id] 与容器 DOM）
+// 误伤新挂载的播放器实例，导致容器黑屏。
+let globalPlayerSlotCounter = 0;
+let pendingGlobalDestroyPromise: Promise<void> = Promise.resolve();
+
+const hasRenderableMediaSurface = (container: HTMLElement | null): boolean => {
+  if (!container || !container.isConnected) return false;
+  const containerRect = container.getBoundingClientRect();
+  if (containerRect.width < 40 || containerRect.height < 40) return false;
+  const mediaEls = Array.from(container.querySelectorAll("canvas, video")) as Array<
+    HTMLCanvasElement | HTMLVideoElement
+  >;
+  return mediaEls.some((el) => {
+    const rect = el.getBoundingClientRect();
+    const style = window.getComputedStyle(el);
+    return (
+      rect.width >= 40 &&
+      rect.height >= 40 &&
+      style.display !== "none" &&
+      style.visibility !== "hidden"
+    );
+  });
+};
+
 type RealtimeStatus = "idle" | "connecting" | "ready" | "error";
 
 interface EzvizDevice {
@@ -187,6 +212,7 @@ interface RealtimeAnalysisPanelProps {
   error: string | null;
   connectVersion: number;
   activeTab: AiWorkspaceTab;
+  isVisible?: boolean;
   activeRecordingTask: RecordingTask | null;
   nextTriggerTime?: number | null;
   countdown?: number | null;
@@ -209,6 +235,7 @@ export const RealtimeAnalysisPanel = React.forwardRef<RealtimeAnalysisPanelHandl
       error,
       connectVersion,
       activeTab,
+      isVisible = true,
       activeRecordingTask,
       countdown,
       onTabChange,
@@ -228,6 +255,7 @@ export const RealtimeAnalysisPanel = React.forwardRef<RealtimeAnalysisPanelHandl
     const useHorizontalDock = isDesktopLayout && !isTouchPrimary;
 
     const playerContainerRef = useRef<HTMLDivElement>(null);
+    const playerSlotRef = useRef<HTMLDivElement | null>(null);
     const playerRef = useRef<EZUIKitPlayer | null>(null);
     const mediaRecorderRef = useRef<MediaRecorder | null>(null);
     const recordedChunksRef = useRef<Blob[]>([]);
@@ -237,9 +265,20 @@ export const RealtimeAnalysisPanel = React.forwardRef<RealtimeAnalysisPanelHandl
     const mutationObserverRef = useRef<MutationObserver | null>(null);
     const fullscreenChangeHandlerRef = useRef<(() => void) | null>(null);
     const windowResizeHandlerRef = useRef<(() => void) | null>(null);
+    const webglLostHandlerRef = useRef<((e: Event) => void) | null>(null);
     const resizeTimeoutRef = useRef<number | null>(null);
     const fullscreenTimersRef = useRef<number[]>([]);
+    const lifecycleTimersRef = useRef<number[]>([]);
+    const layoutWaitCleanupRef = useRef<(() => void) | null>(null);
     const initSeqRef = useRef(0);
+    const autoRetryCountRef = useRef(0);
+    const isPlayerPausedRef = useRef(false);
+    const isCheckingPlaybackRef = useRef(false);
+    const [internalReloadSeed, setInternalReloadSeed] = useState(0);
+    const isVisibleRef = useRef(isVisible);
+    useEffect(() => {
+      isVisibleRef.current = isVisible;
+    }, [isVisible]);
     const statusRef = useRef<RealtimeStatus>(status);
     useEffect(() => {
       statusRef.current = status;
@@ -592,6 +631,11 @@ export const RealtimeAnalysisPanel = React.forwardRef<RealtimeAnalysisPanelHandl
     const [showEnableConfirm, setShowEnableConfirm] = useState(false);
     const [showDisableConfirm, setShowDisableConfirm] = useState(false);
     const [showNotReadyWarning, setShowNotReadyWarning] = useState(false);
+    const [notReadyWarningInfo, setNotReadyWarningInfo] = useState<{
+      title: string;
+      message: string;
+      canReconnect?: boolean;
+    } | null>(null);
     const [deviceList, setDeviceList] = useState<EzvizDevice[]>([]);
     const [isFetchingDevices, setIsFetchingDevices] = useState(false);
     const hasAutoConnectedRef = useRef(false);
@@ -731,9 +775,12 @@ export const RealtimeAnalysisPanel = React.forwardRef<RealtimeAnalysisPanelHandl
       if (fsEl && (fsEl === container || container.contains(fsEl) || fsEl.contains(container))) {
         return true;
       }
+      const slot = playerSlotRef.current;
       if (
         container.classList.contains("ezplayer-fullscreen") ||
-        container.classList.contains("ezplayer-global-fullscreen")
+        container.classList.contains("ezplayer-global-fullscreen") ||
+        slot?.classList.contains("ezplayer-fullscreen") ||
+        slot?.classList.contains("ezplayer-global-fullscreen")
       ) {
         return true;
       }
@@ -745,8 +792,9 @@ export const RealtimeAnalysisPanel = React.forwardRef<RealtimeAnalysisPanelHandl
 
     const applySmallWindowSize = () => {
       const container = playerContainerRef.current;
+      const slot = playerSlotRef.current;
       const player = playerRef.current;
-      if (!container || !player) return;
+      if (!container || !player || !isVisibleRef.current) return;
 
       if (isPlayerFullscreen(container, player)) {
         return;
@@ -768,6 +816,11 @@ export const RealtimeAnalysisPanel = React.forwardRef<RealtimeAnalysisPanelHandl
         container.style.position = "relative";
         container.style.width = "100%";
         container.style.height = "100%";
+        if (slot) {
+          slot.style.position = "relative";
+          slot.style.width = "100%";
+          slot.style.height = "100%";
+        }
 
         const dpr = (player as any).dpr || window.devicePixelRatio || 1;
         const wasmplayer = (player as any).jSPlugin?.player?.wasmplayer;
@@ -800,7 +853,94 @@ export const RealtimeAnalysisPanel = React.forwardRef<RealtimeAnalysisPanelHandl
       );
     };
 
+    const scheduleLifecycleTimer = (fn: () => void, delayMs: number) => {
+      const id = window.setTimeout(() => {
+        lifecycleTimersRef.current = lifecycleTimersRef.current.filter((t) => t !== id);
+        fn();
+      }, delayMs);
+      lifecycleTimersRef.current.push(id);
+      return id;
+    };
+
+    const clearLifecycleTimers = () => {
+      lifecycleTimersRef.current.forEach((t) => window.clearTimeout(t));
+      lifecycleTimersRef.current = [];
+      if (layoutWaitCleanupRef.current) {
+        layoutWaitCleanupRef.current();
+        layoutWaitCleanupRef.current = null;
+      }
+    };
+
+    const waitForVisibleNonZeroBox = (
+      container: HTMLElement,
+      seq: number,
+      maxWaitMs = 2000,
+    ): Promise<{ width: number; height: number } | null> =>
+      new Promise((resolve) => {
+        const readSize = () => {
+          if (!isVisibleRef.current || seq !== initSeqRef.current || !container.isConnected) {
+            return null;
+          }
+          const measureTarget = container.parentElement || container;
+          const rect = measureTarget.getBoundingClientRect();
+          const width = Math.round(measureTarget.clientWidth || rect.width || 0);
+          const height = Math.round(measureTarget.clientHeight || rect.height || 0);
+          if (width >= 40 && height >= 40) {
+            return { width, height };
+          }
+          return null;
+        };
+
+        const immediate = readSize();
+        if (immediate) {
+          resolve(immediate);
+          return;
+        }
+
+        let settled = false;
+        let rafId: number | null = null;
+        let ro: ResizeObserver | null = null;
+        let timerId: number | null = null;
+
+        const finish = (size: { width: number; height: number } | null) => {
+          if (settled) return;
+          settled = true;
+          if (rafId !== null) window.cancelAnimationFrame(rafId);
+          if (timerId !== null) window.clearTimeout(timerId);
+          ro?.disconnect();
+          if (layoutWaitCleanupRef.current === cleanup) {
+            layoutWaitCleanupRef.current = null;
+          }
+          resolve(size);
+        };
+
+        const cleanup = () => finish(null);
+        layoutWaitCleanupRef.current = cleanup;
+
+        const check = () => {
+          if (!isVisibleRef.current || seq !== initSeqRef.current || !container.isConnected) {
+            finish(null);
+            return;
+          }
+          const size = readSize();
+          if (size) {
+            finish(size);
+          }
+        };
+
+        ro = new ResizeObserver(check);
+        ro.observe(container);
+        if (container.parentElement) ro.observe(container.parentElement);
+        rafId = window.requestAnimationFrame(check);
+        timerId = window.setTimeout(() => {
+          finish(readSize());
+        }, maxWaitMs);
+      });
+
     const destroyPlayer = () => {
+      // 递增序号，立即让所有进行中的异步 boot / 定时器 / SDK 回调失效
+      initSeqRef.current += 1;
+      clearLifecycleTimers();
       resizeObserverRef.current?.disconnect();
       mutationObserverRef.current?.disconnect();
       resizeObserverRef.current = null;
@@ -814,55 +954,157 @@ export const RealtimeAnalysisPanel = React.forwardRef<RealtimeAnalysisPanelHandl
         window.removeEventListener("resize", windowResizeHandlerRef.current);
         windowResizeHandlerRef.current = null;
       }
+      const container = playerContainerRef.current;
+      if (container && webglLostHandlerRef.current) {
+        container.removeEventListener("webglcontextlost", webglLostHandlerRef.current, true);
+        webglLostHandlerRef.current = null;
+      }
       if (resizeTimeoutRef.current) {
         window.clearTimeout(resizeTimeoutRef.current);
         resizeTimeoutRef.current = null;
       }
       fullscreenTimersRef.current.forEach((t) => window.clearTimeout(t));
       fullscreenTimersRef.current = [];
+
       const player = playerRef.current;
-      if (!player) return;
-      try {
-        player.stop?.();
-      } catch {}
-      try {
-        player.destroy?.();
-      } catch {}
+      const oldSlot = playerSlotRef.current;
       playerRef.current = null;
-      const container = playerContainerRef.current;
-      if (container) container.innerHTML = "";
+      playerSlotRef.current = null;
+      isPlayerPausedRef.current = false;
+
+      if (player) {
+        const teardownTask = (async () => {
+          try {
+            await Promise.resolve(player.stop?.());
+          } catch {}
+          try {
+            await Promise.resolve(player.destroy?.());
+          } catch {}
+          try {
+            oldSlot?.remove();
+          } catch {}
+        })();
+        pendingGlobalDestroyPromise = pendingGlobalDestroyPromise
+          .catch(() => {})
+          .then(() => teardownTask);
+      }
+
+      if (container) {
+        // 立刻移除旧槽位，避免残留黑帧或旧 DOM；新播放器将使用全新唯一 slotId
+        container.innerHTML = "";
+      }
     };
 
     useEffect(() => {
       return () => destroyPlayer();
     }, []);
 
+    // 浏览器标签页切回前景时做一次渲染健康自检：若 WebGL/canvas 丢失或塌缩则自动重启播放器
     useEffect(() => {
+      const handleVisibilityChange = () => {
+        if (document.visibilityState !== "visible") return;
+        if (!isVisibleRef.current || statusRef.current !== "ready") return;
+        window.setTimeout(() => {
+          if (!isVisibleRef.current || statusRef.current !== "ready") return;
+          if (!playerRef.current || !hasRenderableMediaSurface(playerContainerRef.current)) {
+            console.warn("[RealtimePanel] Player surface lost after tab resume, rebooting...");
+            setInternalReloadSeed((prev) => prev + 1);
+            return;
+          }
+          syncPlayerSize();
+        }, 250);
+      };
+      document.addEventListener("visibilitychange", handleVisibilityChange);
+      return () => document.removeEventListener("visibilitychange", handleVisibilityChange);
+    }, []);
+
+    const streamUrlValue = config.streamUrl;
+    const accessTokenValue = config.accessToken;
+
+    useEffect(() => {
+      autoRetryCountRef.current = 0;
+    }, [streamUrlValue, accessTokenValue, connectVersion, isVisible]);
+
+    useEffect(() => {
+      // 当切换到历史归档 / 运维工作台 / 离线分析等不可见状态时，
+      // 严禁在 display:none (0x0) 容器内初始化或保活 WebGL 播放器，直接清理并重置为待命，
+      // 切回实时分析时再按真实尺寸全新初始化，彻底根治「监控已就绪但黑屏」。
+      if (!isVisible) {
+        destroyPlayer();
+        if (statusRef.current !== "idle") {
+          onStatusChange("idle", null);
+        }
+        return;
+      }
+
       if (!connectVersion) return;
 
-      const seq = ++initSeqRef.current;
-      const { streamUrl, accessToken } = config;
+      const streamUrl = streamUrlValue?.trim() || "";
+      const accessToken = accessTokenValue?.trim() || "";
       const container = playerContainerRef.current;
-      if (!container) return;
+      if (!container || !streamUrl || !accessToken) {
+        destroyPlayer();
+        if (statusRef.current !== "idle") {
+          onStatusChange("idle", null);
+        }
+        return;
+      }
 
       destroyPlayer();
+      const seq = ++initSeqRef.current;
       onStatusChange("connecting", null);
 
       const boot = async () => {
-        await new Promise((resolve) => window.setTimeout(resolve, 100));
-        if (seq !== initSeqRef.current) return;
+        // 1. 等待上一个实例的异步 destroy()（最多等待 450ms 避免阻塞）
+        try {
+          await Promise.race([
+            pendingGlobalDestroyPromise.catch(() => {}),
+            new Promise((resolve) => scheduleLifecycleTimer(() => resolve(undefined), 450)),
+          ]);
+        } catch {}
+        if (seq !== initSeqRef.current || !isVisibleRef.current) return;
+
+        // 2. 等待外层容器在可见状态下完成排版，拿到真实非零尺寸后再初始化 EZUIKit
+        const box = await waitForVisibleNonZeroBox(container, seq, 2500);
+        if (seq !== initSeqRef.current || !isVisibleRef.current || !box) return;
+
+        // 额外等待一帧让 DOM/样式完全稳定
+        await new Promise((resolve) => scheduleLifecycleTimer(() => resolve(undefined), 60));
+        if (seq !== initSeqRef.current || !isVisibleRef.current) return;
 
         try {
-          container.id = "ai-analysis-ezviz-container";
           container.innerHTML = "";
+          const slotId = `ai-analysis-ezviz-player-${++globalPlayerSlotCounter}`;
+          const slotEl = document.createElement("div");
+          slotEl.id = slotId;
+          slotEl.style.position = "relative";
+          slotEl.style.width = "100%";
+          slotEl.style.height = "100%";
+          container.appendChild(slotEl);
+          playerSlotRef.current = slotEl;
 
           const template =
             streamUrl.toLowerCase().includes(".playback") || streamUrl.toLowerCase().includes(".record")
               ? "pcRec"
               : "pcLive";
 
+          const markReadyIfHealthy = (forceFromFirstFrame = false) => {
+            if (seq !== initSeqRef.current || !isVisibleRef.current) return;
+            if (!forceFromFirstFrame && !hasRenderableMediaSurface(container)) return;
+            autoRetryCountRef.current = 0;
+            isPlayerPausedRef.current = false;
+            onStatusChange("ready", null);
+            syncPlayerSize();
+            scheduleLifecycleTimer(() => {
+              if (seq === initSeqRef.current) syncPlayerSize();
+            }, 150);
+            scheduleLifecycleTimer(() => {
+              if (seq === initSeqRef.current) syncPlayerSize();
+            }, 380);
+          };
+
           const player = new EZUIKitPlayer({
-            id: container.id,
+            id: slotId,
             url: streamUrl,
             accessToken,
             template,
@@ -874,16 +1116,14 @@ export const RealtimeAnalysisPanel = React.forwardRef<RealtimeAnalysisPanelHandl
             useWebCodecs: false,
             scaleMode: 1,
             showPt: true,
-            width: container.clientWidth > 0 ? container.clientWidth : 1280,
-            height: container.clientHeight > 0 ? container.clientHeight : 720,
+            width: box.width,
+            height: box.height,
             handleSuccess: () => {
-              if (seq !== initSeqRef.current) return;
-              window.setTimeout(() => syncPlayerSize(), 0);
-              window.setTimeout(() => syncPlayerSize(), 120);
-              window.setTimeout(() => syncPlayerSize(), 360);
+              if (seq !== initSeqRef.current || !isVisibleRef.current) return;
+              markReadyIfHealthy(true);
             },
             handleError: (playerError: unknown) => {
-              if (seq !== initSeqRef.current) return;
+              if (seq !== initSeqRef.current || !isVisibleRef.current) return;
               console.error("[RealtimePanel] EZUIKit error:", playerError);
               const message = JSON.stringify(playerError || {});
               onStatusChange(
@@ -897,26 +1137,41 @@ export const RealtimeAnalysisPanel = React.forwardRef<RealtimeAnalysisPanelHandl
 
           playerRef.current = player;
 
-          const ready = () => {
-            if (seq !== initSeqRef.current) return;
-            onStatusChange("ready", null);
-            syncPlayerSize();
-            window.setTimeout(() => syncPlayerSize(), 150);
-            window.setTimeout(() => syncPlayerSize(), 350);
+          // 监听真正出首帧事件与暂停/停止/恢复事件（不再把会提前触发的 "play" 事件当成已就绪）
+          try {
+            const firstFrameDisplay = EZUIKitPlayer.EVENTS?.firstFrameDisplay || "firstFrameDisplay";
+            const bindEvent = (eventName: string, handler: () => void) => {
+              if (typeof (player as any).on === "function") {
+                (player as any).on(eventName, handler);
+              } else if (player.eventEmitter?.on) {
+                player.eventEmitter.on(eventName, handler);
+              }
+            };
+            bindEvent(firstFrameDisplay, () => markReadyIfHealthy(true));
+            bindEvent("stop", () => {
+              if (seq === initSeqRef.current) isPlayerPausedRef.current = true;
+            });
+            bindEvent("pause", () => {
+              if (seq === initSeqRef.current) isPlayerPausedRef.current = true;
+            });
+            bindEvent("resume", () => {
+              if (seq === initSeqRef.current) isPlayerPausedRef.current = false;
+            });
+          } catch {}
+
+          // 监听 WebGL 上下文丢失（切换页面/GPU 回收时兜底自愈）
+          const handleWebglLost = (evt: Event) => {
+            if (seq !== initSeqRef.current || !isVisibleRef.current) return;
+            evt.preventDefault?.();
+            console.warn("[RealtimePanel] WebGL context lost inside EZUIKit player, rebooting...");
+            scheduleLifecycleTimer(() => {
+              if (seq === initSeqRef.current && isVisibleRef.current) {
+                setInternalReloadSeed((prev) => prev + 1);
+              }
+            }, 300);
           };
-
-          try {
-            const firstFrameDisplay = EZUIKitPlayer.EVENTS?.firstFrameDisplay;
-            if (firstFrameDisplay && player.eventEmitter?.on) {
-              player.eventEmitter.on(firstFrameDisplay, ready);
-            }
-          } catch {}
-
-          try {
-            if (player.eventEmitter?.on) {
-              player.eventEmitter.on("play", ready);
-            }
-          } catch {}
+          container.addEventListener("webglcontextlost", handleWebglLost, true);
+          webglLostHandlerRef.current = handleWebglLost;
 
           const resizeObserver = new ResizeObserver(() => {
             window.requestAnimationFrame(() => syncPlayerSize());
@@ -930,7 +1185,7 @@ export const RealtimeAnalysisPanel = React.forwardRef<RealtimeAnalysisPanelHandl
           const mutationObserver = new MutationObserver(() => {
             window.requestAnimationFrame(() => syncPlayerSize());
           });
-          mutationObserver.observe(container, { childList: true, subtree: true });
+          mutationObserver.observe(slotEl, { childList: true, subtree: true });
           mutationObserverRef.current = mutationObserver;
 
           const handleFullscreenChange = () => {
@@ -962,12 +1217,34 @@ export const RealtimeAnalysisPanel = React.forwardRef<RealtimeAnalysisPanelHandl
           window.addEventListener("resize", handleWindowResize);
           windowResizeHandlerRef.current = handleWindowResize;
 
-          window.setTimeout(() => {
-            if (seq === initSeqRef.current && statusRef.current !== "ready") {
-              ready();
+          // 健康探测兜底（仅当容器内确实存在可见且非零尺寸的 canvas/video 时才标记就绪，绝不空壳假就绪）
+          scheduleLifecycleTimer(() => {
+            if (seq !== initSeqRef.current || !isVisibleRef.current || statusRef.current !== "connecting") return;
+            if (hasRenderableMediaSurface(container) && (player as any).playing !== false) {
+              markReadyIfHealthy(false);
             }
-          }, 2400);
+          }, 4200);
+
+          // 若长时间未出画面且未报错，自动静默重连一次；仍失败则提示错误并允许一键重连
+          scheduleLifecycleTimer(() => {
+            if (seq !== initSeqRef.current || !isVisibleRef.current || statusRef.current !== "connecting") return;
+            if (hasRenderableMediaSurface(container) && (player as any).playing !== false) {
+              markReadyIfHealthy(false);
+              return;
+            }
+            if (autoRetryCountRef.current < 1) {
+              autoRetryCountRef.current += 1;
+              console.warn("[RealtimePanel] No video surface detected after timeout, auto-retrying once...");
+              setInternalReloadSeed((prev) => prev + 1);
+            } else {
+              onStatusChange(
+                "error",
+                tr("监控画面加载超时，请点击下方重新连接或检查网络/设备在线状态。", "Video stream timed out. Click Reconnect or verify device/network status."),
+              );
+            }
+          }, 12000);
         } catch (playerError: any) {
+          if (seq !== initSeqRef.current || !isVisibleRef.current) return;
           console.error("Failed to initialize player:", playerError);
           onStatusChange("error", `${tr("播放器初始化失败：", "Player initialization failed: ")}${playerError?.message || tr("未知错误", "Unknown error")}`);
         }
@@ -978,7 +1255,7 @@ export const RealtimeAnalysisPanel = React.forwardRef<RealtimeAnalysisPanelHandl
       return () => {
         if (seq === initSeqRef.current) destroyPlayer();
       };
-    }, [config, connectVersion]);
+    }, [streamUrlValue, accessTokenValue, connectVersion, isVisible, internalReloadSeed]);
 
     const handleSaveConfig = () => {
       const nextConfig = {
@@ -992,15 +1269,121 @@ export const RealtimeAnalysisPanel = React.forwardRef<RealtimeAnalysisPanelHandl
       onConnect();
     };
 
-    const handleToggleAutoAnalysis = () => {
+    const showPlaybackWarning = (title: string, message: string, canReconnect = false) => {
+      setNotReadyWarningInfo({ title, message, canReconnect });
+      setShowNotReadyWarning(true);
+    };
+
+    const getPlaybackAbnormalReason = (): { title: string; message: string; canReconnect?: boolean } | null => {
+      if (statusRef.current === "connecting") {
+        return {
+          title: tr("监控视频正在连接中", "Video Stream Connecting"),
+          message: tr(
+            "监控画面尚未加载完成，请等待画面正常播放后再开启自动分析功能。",
+            "The live stream is still connecting. Please wait until playback starts before enabling auto inspection.",
+          ),
+        };
+      }
+      if (statusRef.current === "error") {
+        return {
+          title: tr("监控播放异常，无法开启自动分析", "Stream Error — Cannot Enable"),
+          message:
+            error ||
+            tr(
+              "监控视频连接失败或画面中断，请先重新连接并确认画面正常播放后再开启自动分析。",
+              "Stream connection failed or interrupted. Please reconnect and verify live playback first.",
+            ),
+          canReconnect: true,
+        };
+      }
+      if (statusRef.current !== "ready" || !playerRef.current) {
+        return {
+          title: tr("监控尚未连接就绪", "Stream Not Connected"),
+          message: tr(
+            "请先连接监控视频并确认画面正常播放后，再开启自动分析功能。",
+            "Please connect the live video stream and verify normal playback before enabling auto inspection.",
+          ),
+          canReconnect: !!config.streamUrl && !!config.accessToken,
+        };
+      }
+      if (isPlayerPausedRef.current || (playerRef.current as any)?.playing === false) {
+        return {
+          title: tr("监控画面已暂停或停止播放", "Stream Paused or Stopped"),
+          message: tr(
+            "检测到当前监控未处于播放状态，请先点击播放器恢复正常播放后再开启自动分析。",
+            "Live playback appears paused or stopped. Please resume the video stream before enabling auto inspection.",
+          ),
+        };
+      }
+      if (!hasRenderableMediaSurface(playerContainerRef.current)) {
+        return {
+          title: tr("监控播放画面异常", "Abnormal Video Playback"),
+          message: tr(
+            "未检测到有效的视频播放画面（可能出现黑屏或渲染异常），请先重新连接监控并确认画面正常后再开启自动分析。",
+            "No valid video frame surface detected (blank/black screen or render error). Please reconnect and verify playback first.",
+          ),
+          canReconnect: true,
+        };
+      }
+      return null;
+    };
+
+    const verifyStreamReadyForAutoAnalysis = async (): Promise<boolean> => {
+      const abnormal = getPlaybackAbnormalReason();
+      if (abnormal) {
+        showPlaybackWarning(abnormal.title, abnormal.message, abnormal.canReconnect);
+        return false;
+      }
+
+      // 进一步实测采集一帧非纯黑有效画面，避免播放器表面就绪但实际黑屏/断流
+      try {
+        const probeFrame = await internalCaptureScreenshot();
+        if (!probeFrame) {
+          showPlaybackWarning(
+            tr("监控播放画面异常（黑屏或无有效帧）", "Video Frame Abnormal (Blank/Black)"),
+            tr(
+              "检测到当前监控画面为空白、黑屏或无法采集有效视频帧，请检查设备信号或重新连接监控，确认画面正常播放后再开启自动分析。",
+              "Unable to capture a valid non-blank video frame. Please check camera signal or reconnect the stream first.",
+            ),
+            true,
+          );
+          return false;
+        }
+      } catch {
+        showPlaybackWarning(
+          tr("监控播放画面异常", "Abnormal Video Playback"),
+          tr(
+            "监控画面采集校验失败，请确认视频流正常播放后再开启自动分析。",
+            "Video frame verification failed. Please ensure the stream is playing normally before enabling auto inspection.",
+          ),
+          true,
+        );
+        return false;
+      }
+
+      return true;
+    };
+
+    useEffect(() => {
+      if (showEnableConfirm && status !== "ready") {
+        setShowEnableConfirm(false);
+      }
+    }, [showEnableConfirm, status]);
+
+    const handleToggleAutoAnalysis = async () => {
       if (activeRecordingTask) {
         setShowDisableConfirm(true);
-      } else {
-        if (status !== "ready") {
-          setShowNotReadyWarning(true);
-          return;
+        return;
+      }
+      if (isCheckingPlaybackRef.current) return;
+      isCheckingPlaybackRef.current = true;
+      try {
+        const isHealthy = await verifyStreamReadyForAutoAnalysis();
+        if (isHealthy) {
+          setShowEnableConfirm(true);
         }
-        setShowEnableConfirm(true);
+      } finally {
+        isCheckingPlaybackRef.current = false;
       }
     };
 
@@ -1244,53 +1627,72 @@ export const RealtimeAnalysisPanel = React.forwardRef<RealtimeAnalysisPanelHandl
                         : tr("请点击右上角设置图标，配置正确的萤石监控流地址。", "Click Settings in the top-right to configure your EZVIZ stream URL.")}
                   </p>
                   {status === "error" && (
-                    <p className="text-[10px] text-amber-500/80 font-medium pt-1">
-                      {tr("提示：请确保填写的 AppKey, Secret 和流地址均有效且匹配", "Tip: Ensure AppKey, AppSecret, and stream URL are valid.")}
-                    </p>
+                    <>
+                      <p className="text-[10px] text-amber-500/80 font-medium pt-1">
+                        {tr("提示：请确保填写的 AppKey, Secret 和流地址均有效且匹配", "Tip: Ensure AppKey, AppSecret, and stream URL are valid.")}
+                      </p>
+                      <div className="pt-2">
+                        <button
+                          type="button"
+                          onClick={() => {
+                            autoRetryCountRef.current = 0;
+                            setInternalReloadSeed((prev) => prev + 1);
+                          }}
+                          className="inline-flex items-center gap-1.5 rounded-xl border border-blue-500/40 bg-blue-600/20 px-3.5 py-1.5 text-xs font-semibold text-blue-300 hover:bg-blue-600/35 hover:text-white transition-all cursor-pointer active:scale-95"
+                        >
+                          <RefreshCw className="h-3.5 w-3.5" />
+                          {tr("重新连接监控", "Reconnect Stream")}
+                        </button>
+                      </div>
+                    </>
                   )}
                 </div>
               </div>
             )}
 
-            {/* Floating Action Controls: Desktop Web 原版右上角胶囊，Pad 端右侧竖向抓拍条 */}
+            {/* Floating Action Controls: Desktop Web 右侧居中竖向悬浮条（避开播放器右上角原生按钮），Pad 端保持原有紧凑竖向条 */}
             {useHorizontalDock ? (
-              <div className="absolute right-3 top-3 flex items-center gap-2 z-20">
-                {(isManualVideoRecording || isManualAudioRecording) && (
-                  <div className="flex items-center gap-2 rounded-full bg-red-600/90 px-3 py-1.5 text-[10px] font-bold text-white shadow-lg backdrop-blur-md">
-                    <div className="h-1.5 w-1.5 rounded-full bg-white animate-pulse" />
-                    <span>{isManualVideoRecording ? "REC" : "AUDIO"}</span>
-                    <span className="font-mono">
-                      {isManualVideoRecording
-                        ? `${Math.floor(manualVideoDuration / 60).toString().padStart(2, "0")}:${(manualVideoDuration % 60).toString().padStart(2, "0")}`
-                        : `${Math.floor(manualAudioDuration / 60).toString().padStart(2, "0")}:${(manualAudioDuration % 60).toString().padStart(2, "0")}`}
-                    </span>
-                  </div>
-                )}
-                {activeRecordingTask && (
-                  <div className="flex items-center gap-2 rounded-full border border-red-900/50 bg-red-950/40 px-3 py-1.5 backdrop-blur-md">
-                    <div className="h-2 w-2 rounded-full bg-red-500 animate-pulse" />
-                    <span className="text-[10px] font-bold text-red-400 uppercase tracking-wider">
-                      {tr("正在自动分析", "Auto Analyzing")}
-                    </span>
+              <>
+                {(isManualVideoRecording || isManualAudioRecording || activeRecordingTask) && (
+                  <div className="absolute left-3 top-14 flex items-center gap-2 z-20">
+                    {(isManualVideoRecording || isManualAudioRecording) && (
+                      <div className="flex items-center gap-2 rounded-full bg-red-600/90 px-3 py-1.5 text-[10px] font-bold text-white shadow-lg backdrop-blur-md">
+                        <div className="h-1.5 w-1.5 rounded-full bg-white animate-pulse" />
+                        <span>{isManualVideoRecording ? "REC" : "AUDIO"}</span>
+                        <span className="font-mono">
+                          {isManualVideoRecording
+                            ? `${Math.floor(manualVideoDuration / 60).toString().padStart(2, "0")}:${(manualVideoDuration % 60).toString().padStart(2, "0")}`
+                            : `${Math.floor(manualAudioDuration / 60).toString().padStart(2, "0")}:${(manualAudioDuration % 60).toString().padStart(2, "0")}`}
+                        </span>
+                      </div>
+                    )}
+                    {activeRecordingTask && (
+                      <div className="flex items-center gap-2 rounded-full border border-red-900/50 bg-red-950/60 px-3 py-1.5 backdrop-blur-md">
+                        <div className="h-2 w-2 rounded-full bg-red-500 animate-pulse" />
+                        <span className="text-[10px] font-bold text-red-400 uppercase tracking-wider">
+                          {tr("正在自动分析", "Auto Analyzing")}
+                        </span>
+                      </div>
+                    )}
                   </div>
                 )}
 
-                <div className="flex items-center gap-1 rounded-full bg-slate-800/80 p-1 border border-slate-700/50 backdrop-blur-sm shadow-lg">
+                <div className="absolute right-3 top-1/2 -translate-y-1/2 flex flex-col items-center gap-1.5 rounded-2xl bg-slate-900/80 p-1.5 border border-slate-700/60 backdrop-blur-md shadow-xl z-20">
                   <button
                     type="button"
                     onClick={handleManualCaptureClick}
                     disabled={status !== "ready" || !!activeRecordingTask}
-                    className="p-1.5 rounded-full text-slate-100 hover:bg-slate-700 transition-all disabled:opacity-50 cursor-pointer disabled:cursor-not-allowed"
+                    className="h-9 w-9 rounded-xl bg-slate-950/65 hover:bg-slate-800 text-slate-100 flex items-center justify-center transition-all active:scale-95 disabled:opacity-40 cursor-pointer disabled:cursor-not-allowed"
                     title={activeRecordingTask ? tr("自动分析运行中，禁用手动截图", "Auto-analysis running; snapshot disabled") : tr("手动截图", "Capture Snapshot")}
                   >
-                    <Camera className="h-4 w-4" />
+                    <Camera className="h-4 w-4 text-blue-400" />
                   </button>
                   <button
                     type="button"
                     onClick={handleManualVideoToggle}
                     disabled={status !== "ready" || !!activeRecordingTask || (isGlobalRecording && !isManualVideoRecording)}
-                    className={`p-1.5 rounded-full transition-all disabled:opacity-50 cursor-pointer disabled:cursor-not-allowed ${
-                      isManualVideoRecording ? "bg-red-600 text-white animate-pulse" : "text-slate-100 hover:bg-slate-700"
+                    className={`h-9 w-9 rounded-xl flex items-center justify-center transition-all active:scale-95 disabled:opacity-40 cursor-pointer disabled:cursor-not-allowed ${
+                      isManualVideoRecording ? "bg-red-600 text-white animate-pulse" : "bg-slate-950/65 text-slate-100 hover:bg-slate-800"
                     }`}
                     title={
                       activeRecordingTask
@@ -1300,14 +1702,14 @@ export const RealtimeAnalysisPanel = React.forwardRef<RealtimeAnalysisPanelHandl
                           : tr("开始录像", "Start Recording")
                     }
                   >
-                    <Video className="h-4 w-4" />
+                    <Video className={`h-4 w-4 ${isManualVideoRecording ? "text-white" : "text-emerald-400"}`} />
                   </button>
                   <button
                     type="button"
                     onClick={handleManualAudioToggle}
                     disabled={status !== "ready" || !!activeRecordingTask || (isGlobalRecording && !isManualAudioRecording)}
-                    className={`p-1.5 rounded-full transition-all disabled:opacity-50 cursor-pointer disabled:cursor-not-allowed ${
-                      isManualAudioRecording ? "bg-red-600 text-white animate-pulse" : "text-slate-100 hover:bg-slate-700"
+                    className={`h-9 w-9 rounded-xl flex items-center justify-center transition-all active:scale-95 disabled:opacity-40 cursor-pointer disabled:cursor-not-allowed ${
+                      isManualAudioRecording ? "bg-red-600 text-white animate-pulse" : "bg-slate-950/65 text-slate-100 hover:bg-slate-800"
                     }`}
                     title={
                       activeRecordingTask
@@ -1317,10 +1719,10 @@ export const RealtimeAnalysisPanel = React.forwardRef<RealtimeAnalysisPanelHandl
                           : tr("开始录音", "Record Audio")
                     }
                   >
-                    <Mic className="h-4 w-4" />
+                    <Mic className={`h-4 w-4 ${isManualAudioRecording ? "text-white" : "text-amber-400"}`} />
                   </button>
                 </div>
-              </div>
+              </>
             ) : (
               <>
                 {(isManualVideoRecording || isManualAudioRecording) && (
@@ -1668,6 +2070,12 @@ export const RealtimeAnalysisPanel = React.forwardRef<RealtimeAnalysisPanelHandl
                         type="button"
                         whileTap={{ scale: 0.96 }}
                         onClick={() => {
+                          const abnormal = getPlaybackAbnormalReason();
+                          if (abnormal) {
+                            setShowEnableConfirm(false);
+                            showPlaybackWarning(abnormal.title, abnormal.message, abnormal.canReconnect);
+                            return;
+                          }
                           const savedConfig = resolveRecordingConfig();
                           if (savedConfig) {
                             onSaveRecordingTask(savedConfig);
@@ -1838,23 +2246,41 @@ export const RealtimeAnalysisPanel = React.forwardRef<RealtimeAnalysisPanelHandl
                 <div className="p-5 space-y-4">
                   <div className="bg-slate-950/50 border border-slate-800/60 rounded-2xl p-4 space-y-1.5 text-center">
                     <p className="text-sm font-semibold text-amber-400">
-                      {tr("视频流尚未加载就绪", "Video Stream Not Ready")}
+                      {notReadyWarningInfo?.title || tr("视频流尚未加载就绪", "Video Stream Not Ready")}
                     </p>
                     <p className="text-xs text-slate-400 leading-relaxed">
-                      {tr(
-                        "请等待监控画面正常播放，确保视频流连接就绪后再开启自动分析功能。",
-                        "Please wait until the live video stream is playing before enabling auto inspection.",
-                      )}
+                      {notReadyWarningInfo?.message ||
+                        tr(
+                          "请等待监控画面正常播放，确保视频流连接就绪后再开启自动分析功能。",
+                          "Please wait until the live video stream is playing before enabling auto inspection.",
+                        )}
                     </p>
                   </div>
-                  <button
-                    type="button"
-                    onClick={() => setShowNotReadyWarning(false)}
-                    className="w-full rounded-xl bg-gradient-to-r from-amber-500 to-amber-600 hover:from-amber-400 hover:to-amber-500 py-2.5 text-xs font-bold text-slate-950 cursor-pointer"
-                    style={touchBtnStyle}
-                  >
-                    {tr("我知道了", "Got It")}
-                  </button>
+                  <div className="flex gap-2.5">
+                    {notReadyWarningInfo?.canReconnect && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setShowNotReadyWarning(false);
+                          autoRetryCountRef.current = 0;
+                          setInternalReloadSeed((prev) => prev + 1);
+                        }}
+                        className="flex-1 inline-flex items-center justify-center gap-1.5 rounded-xl border border-blue-500/40 bg-blue-600/20 hover:bg-blue-600/35 py-2.5 text-xs font-bold text-blue-300 hover:text-white transition-colors cursor-pointer"
+                        style={touchBtnStyle}
+                      >
+                        <RefreshCw className="h-3.5 w-3.5" />
+                        {tr("重新连接", "Reconnect")}
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      onClick={() => setShowNotReadyWarning(false)}
+                      className="flex-1 rounded-xl bg-gradient-to-r from-amber-500 to-amber-600 hover:from-amber-400 hover:to-amber-500 py-2.5 text-xs font-bold text-slate-950 cursor-pointer"
+                      style={touchBtnStyle}
+                    >
+                      {tr("我知道了", "Got It")}
+                    </button>
+                  </div>
                 </div>
               </motion.div>
             </div>

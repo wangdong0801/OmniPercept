@@ -1,58 +1,3 @@
-export interface ProcessStep {
-  phase: string;
-  detail: string;
-}
-
-export interface ResultItem {
-  label: string;
-  value: string;
-}
-
-export interface SuggestionItem {
-  category: string;
-  text: string;
-}
-
-export interface AnalysisResult {
-  title: string;
-  summary: string;
-  confidence: number;
-  processSteps: ProcessStep[];
-  results: ResultItem[];
-  suggestions: SuggestionItem[];
-}
-
-export interface HistoryRecord {
-  id: string;
-  timestamp: string; // ISO date string
-  scenarioId: string;
-  scenarioName: string;
-  fileType: "image" | "audio";
-  fileName: string;
-  fileData: string; // Base64 representation or cropped preview
-  mimeType: string;
-  customPrompt?: string;
-  result: AnalysisResult;
-}
-
-export interface Scenario {
-  id: string;
-  name: string;
-  description: string;
-  icon: string; // Lucide icon name
-  placeholder: string;
-  type: "image" | "audio" | "both";
-  defaultPrompt?: string;
-  
-  // Dynamic fields from Analysis Template matching Scenario
-  agentId?: string;
-  skillIds?: string[];
-  sampleLibraryId?: string;
-  sampleLoadRule?: "all" | "top-3" | "random-1" | "none";
-  connections?: { from: string; to: string }[];
-  nodes?: WorkflowNode[];
-}
-
 export interface WorkflowNode {
   id: string;
   type: "input" | "output" | "skills" | "sample" | "agent" | "router" | "merge";
@@ -104,6 +49,7 @@ export interface AnalysisTemplate {
   id: string;
   name: string;
   description: string;
+  category?: string;
   type: "image" | "video" | "audio" | "multimodal";
   agentId: string;
   skillIds: string[];
@@ -182,6 +128,7 @@ export interface AgentTemplate {
   id: string;
   name: string;
   description: string;
+  category?: string;
   agents: string[];
   videoLibraries: string[];
   imageLibraries: string[];
