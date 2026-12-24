@@ -86,10 +86,8 @@ export interface RecordingConfig {
   videoEnabled: boolean; // 是否开启视频录制
   duration: number; // 录制时长 (秒)
   audioEnabled: boolean; // 是否开启音频录制
-  audioBitrate: 128 | 256 | 320; // 音频码率 (kbps)
   imageCaptureEnabled: boolean; // 是否开启图片截取
-  imageQuality: "SD" | "HD" | "Ultra-HD"; // 图片画质
-  triggerInterval: number; // 触发间隔 (分钟)
+  triggerInterval: number; // 触发间隔 (秒)
   timeRange: {
     startDate: string;
     endDate: string;

@@ -213,7 +213,7 @@ export const RecordingConfigModal: React.FC<RecordingConfigModalProps> = ({
                       )}
 
                       {/* Audio Toggle */}
-                      <div className="space-y-4 pt-2 border-t border-slate-800/50">
+                      <div className="space-y-4 pt-4 border-t border-slate-800/50">
                         <div className="flex items-center justify-between">
                           <div className="flex items-center gap-2">
                             <Mic className={`h-4 w-4 ${config.audioEnabled ? "text-emerald-400" : "text-slate-600"}`} />
@@ -238,20 +238,6 @@ export const RecordingConfigModal: React.FC<RecordingConfigModalProps> = ({
                             animate={{ height: "auto", opacity: 1 }}
                             className="space-y-3 overflow-hidden"
                           >
-                            <div className="grid grid-cols-3 gap-2">
-                              {[128, 256, 320].map(rate => (
-                                <button
-                                  key={rate}
-                                  onClick={() => updateConfig({ audioBitrate: rate as any })}
-                                  className={`rounded-lg py-2 text-[10px] font-bold transition-all ${config.audioBitrate === rate
-                                    ? "border border-emerald-500/50 bg-emerald-500/10 text-emerald-400"
-                                    : "border border-slate-800 bg-slate-900 text-slate-500"
-                                    }`}
-                                >
-                                  {rate}kbps
-                                </button>
-                              ))}
-                            </div>
                             {micPermission === false && (
                               <div className="flex items-start gap-2 rounded-lg bg-red-950/20 p-2 text-[10px] text-red-400 border border-red-900/30">
                                 <AlertCircle className="h-3 w-3 shrink-0" />
@@ -260,7 +246,7 @@ export const RecordingConfigModal: React.FC<RecordingConfigModalProps> = ({
                             )}
 
                             {/* Duration for Audio */}
-                            <div className="space-y-3 pt-3 border-t border-slate-800/50">
+                            <div className="space-y-3">
                               <label className="flex items-center justify-between">
                                 <span className="font-mono text-[10px] uppercase tracking-widest text-slate-500">
                                   {tr("录制时长 (秒)", "Duration (sec)")} <span className="text-red-500">*</span>
@@ -294,8 +280,8 @@ export const RecordingConfigModal: React.FC<RecordingConfigModalProps> = ({
                       </div>
 
                       {/* Image Capture Toggle */}
-                      <div className="space-y-4 pt-2 border-t border-slate-800/50">
-                        <div className="flex items-center justify-between pt-4">
+                      <div className="pt-4 border-t border-slate-800/50">
+                        <div className="flex items-center justify-between">
                           <div className="flex items-center gap-2">
                             <Monitor className={`h-4 w-4 ${config.imageCaptureEnabled ? "text-emerald-400" : "text-slate-600"}`} />
                             <span className="text-xs font-semibold text-slate-200">{tr("图片截取", "Snapshot Capture")}</span>
@@ -309,27 +295,6 @@ export const RecordingConfigModal: React.FC<RecordingConfigModalProps> = ({
                               }`} />
                           </button>
                         </div>
-
-                        {config.imageCaptureEnabled && (
-                          <motion.div
-                            initial={{ height: 0, opacity: 0 }}
-                            animate={{ height: "auto", opacity: 1 }}
-                            className="grid grid-cols-3 gap-2 overflow-hidden"
-                          >
-                            {(["SD", "HD", "Ultra-HD"] as const).map(quality => (
-                              <button
-                                key={quality}
-                                onClick={() => updateConfig({ imageQuality: quality })}
-                                className={`rounded-lg py-2 text-[10px] font-bold transition-all ${config.imageQuality === quality
-                                  ? "border border-emerald-500/50 bg-emerald-500/10 text-emerald-400"
-                                  : "border border-slate-800 bg-slate-900 text-slate-500"
-                                  }`}
-                              >
-                                {quality === "SD" ? tr("标清 1080P", "SD 1080P") : quality === "HD" ? tr("高清 2K", "HD 2K") : tr("超清 4K", "UHD 4K")}
-                              </button>
-                            ))}
-                          </motion.div>
-                        )}
                       </div>
 
 

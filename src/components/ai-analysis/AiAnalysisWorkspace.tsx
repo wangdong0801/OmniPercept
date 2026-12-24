@@ -41,6 +41,8 @@ type RealtimeStatus = "idle" | "connecting" | "ready" | "error";
 
 const STORAGE_KEY = "ai_analysis_stream_config";
 const ACTIVE_TASK_KEY = "active_recording_task";
+const AUTO_CYCLE_MIN_TIMEOUT_MS = 120_000;
+const DEFERRED_NEXT_CYCLE_DELAY_MS = 1500;
 
 const getPreferredTemplate = (templates: AgentTemplate[], mode: "offline" | "realtime") =>
   templates.find((template) => template.supportedModes.includes(mode)) || templates[0];
@@ -209,6 +211,7 @@ export const AiAnalysisWorkspace: React.FC<AiAnalysisWorkspaceProps> = ({
   }, [pendingTemplate]);
 
   const [isCapturing, setIsCapturing] = useState(false);
+  const isCapturingRef = useRef(false);
   const [history, setHistory] = useState<AnalysisHistoryItem[]>([]);
 
   useEffect(() => {
@@ -244,6 +247,10 @@ export const AiAnalysisWorkspace: React.FC<AiAnalysisWorkspaceProps> = ({
     videos: [] as { id: string; url: string; poster?: string; rect: DOMRect | null }[],
     audios: [] as { id: string; url: string; rect: DOMRect | null }[],
   });
+  const realtimeIsAnalyzingRef = useRef(false);
+  useEffect(() => {
+    realtimeIsAnalyzingRef.current = realtimeState.isAnalyzing;
+  }, [realtimeState.isAnalyzing]);
 
   const currentTrace = activeTab === "offline" ? offlineState.trace : realtimeState.trace;
   const currentResult = activeTab === "offline" ? offlineState.result : realtimeState.result;
@@ -360,6 +367,7 @@ export const AiAnalysisWorkspace: React.FC<AiAnalysisWorkspaceProps> = ({
       if (mode === "offline") {
         setOfflineState((prev) => ({ ...prev, isAnalyzing: analyzing }));
       } else {
+        realtimeIsAnalyzingRef.current = analyzing;
         setRealtimeState((prev) => ({ ...prev, isAnalyzing: analyzing }));
       }
     },
@@ -406,6 +414,7 @@ export const AiAnalysisWorkspace: React.FC<AiAnalysisWorkspaceProps> = ({
           setOfflineState((prev) => ({ ...prev, isAnalyzing: false }));
         }
       } else {
+        realtimeIsAnalyzingRef.current = false;
         setRealtimeState((prev) => ({
           isAnalyzing: false,
           trace: shouldClearAnalysis ? null : prev.trace,
@@ -415,28 +424,59 @@ export const AiAnalysisWorkspace: React.FC<AiAnalysisWorkspaceProps> = ({
           audios: options.clearAssets ? [] : prev.audios,
         }));
       }
+      isCapturingRef.current = false;
       setIsCapturing(false);
     },
     [activeTab],
   );
 
-  const lastTriggeredTimeRef = useRef<number | null>(null);
+  const cycleLaunchingRef = useRef(false);
+  const cycleStartedAtRef = useRef<number | null>(null);
+  const nextScheduledTriggerAtRef = useRef<number | null>(null);
+  const deferredTriggerPendingRef = useRef(false);
+  const deferredLaunchAtRef = useRef<number | null>(null);
 
   const handleStopRecordingTask = useCallback(
-    (options: { clearAssets?: boolean; clearAnalysis?: boolean } = { clearAssets: true, clearAnalysis: true }) => {
+    (
+      options: {
+        clearAssets?: boolean;
+        clearAnalysis?: boolean;
+        keepRunningAnalysis?: boolean;
+      } = { clearAssets: true, clearAnalysis: true },
+    ) => {
+      activeRecordingTaskRef.current = null;
       setActiveRecordingTask(null);
       localStorage.removeItem(ACTIVE_TASK_KEY);
-      setPendingTemplate(null);
 
+      setNextTriggerTime(null);
+      setCountdown(null);
+      nextScheduledTriggerAtRef.current = null;
+      deferredTriggerPendingRef.current = false;
+      deferredLaunchAtRef.current = null;
+      cycleStartedAtRef.current = null;
+
+      if (options.keepRunningAnalysis) {
+        // 停止后续周期自动触发，保留当前工作区素材并让正在进行的 AI 分析自然处理完毕
+        if (isCapturingRef.current || cycleLaunchingRef.current) {
+          timeoutsRef.current.forEach((timeout) => window.clearTimeout(timeout));
+          timeoutsRef.current = [];
+          if (realtimePanelRef.current) {
+            realtimePanelRef.current.stopRecording();
+          }
+          isCapturingRef.current = false;
+          cycleLaunchingRef.current = false;
+          setIsCapturing(false);
+        }
+        return;
+      }
+
+      cycleLaunchingRef.current = false;
+      setPendingTemplate(null);
       resetAnalysisState("realtime", options);
 
       if (realtimePanelRef.current) {
         realtimePanelRef.current.stopRecording();
       }
-
-      setNextTriggerTime(null);
-      setCountdown(null);
-      lastTriggeredTimeRef.current = null;
     },
     [resetAnalysisState],
   );
@@ -452,7 +492,9 @@ export const AiAnalysisWorkspace: React.FC<AiAnalysisWorkspaceProps> = ({
       startedAt: new Date().toISOString(),
     };
 
-    lastTriggeredTimeRef.current = null;
+    nextScheduledTriggerAtRef.current = null;
+    deferredTriggerPendingRef.current = false;
+    deferredLaunchAtRef.current = null;
     setActiveRecordingTask(newTask);
 
     const interval = config.triggerInterval * 1000;
@@ -474,6 +516,7 @@ export const AiAnalysisWorkspace: React.FC<AiAnalysisWorkspaceProps> = ({
       onRealtimeStatusChange?.("idle");
     }
 
+    isCapturingRef.current = false;
     setIsCapturing(false);
   }, [activeTab]);
 
@@ -481,6 +524,7 @@ export const AiAnalysisWorkspace: React.FC<AiAnalysisWorkspaceProps> = ({
     async (force = false) => {
       if (!activeRecordingTask && !force) return;
 
+      isCapturingRef.current = true;
       setIsCapturing(true);
 
       try {
@@ -587,6 +631,7 @@ export const AiAnalysisWorkspace: React.FC<AiAnalysisWorkspaceProps> = ({
       } catch (err) {
         console.error("[AiWorkspace] Auto capture cycle failed:", err);
       } finally {
+        isCapturingRef.current = false;
         setIsCapturing(false);
       }
     },
@@ -724,7 +769,9 @@ export const AiAnalysisWorkspace: React.FC<AiAnalysisWorkspaceProps> = ({
       };
 
       if (isNew) {
-        lastTriggeredTimeRef.current = null;
+        nextScheduledTriggerAtRef.current = null;
+        deferredTriggerPendingRef.current = false;
+        deferredLaunchAtRef.current = null;
       }
 
       setActiveRecordingTask(newTask);
@@ -738,76 +785,148 @@ export const AiAnalysisWorkspace: React.FC<AiAnalysisWorkspaceProps> = ({
     [activeRecordingTask, realtimeStatus],
   );
 
-  // 自动分析触发循环
+  // 自动分析触发循环（到点顺延：上一轮未响应完成绝不打断清空，等归档完毕后再进入下一轮 + 单轮超时兜底）
   useEffect(() => {
     if (!activeRecordingTask) {
       setNextTriggerTime(null);
       setCountdown(null);
-      lastTriggeredTimeRef.current = null;
+      nextScheduledTriggerAtRef.current = null;
+      deferredTriggerPendingRef.current = false;
+      deferredLaunchAtRef.current = null;
+      cycleStartedAtRef.current = null;
       return;
     }
 
     const interval = Math.max(5, activeRecordingTask.config.triggerInterval) * 1000;
-    const startTime = new Date(activeRecordingTask.startedAt).getTime();
+    const captureBudgetSec =
+      (activeRecordingTask.config.videoEnabled ? activeRecordingTask.config.duration : 0) +
+      (activeRecordingTask.config.audioEnabled ? activeRecordingTask.config.duration : 0);
+    const roundTimeoutMs = Math.max(AUTO_CYCLE_MIN_TIMEOUT_MS, (captureBudgetSec + 90) * 1000);
 
-    const updateTimer = async () => {
+    if (nextScheduledTriggerAtRef.current === null) {
+      nextScheduledTriggerAtRef.current = Date.now();
+    }
+
+    const launchCycle = (now: number) => {
+      cycleLaunchingRef.current = true;
+      cycleStartedAtRef.current = now;
+      deferredTriggerPendingRef.current = false;
+      deferredLaunchAtRef.current = null;
+
+      const nextTarget = now + interval;
+      nextScheduledTriggerAtRef.current = nextTarget;
+      setNextTriggerTime(nextTarget);
+      setCountdown(Math.max(0, Math.ceil(interval / 1000)));
+
+      try {
+        if (pendingTemplateRef.current) {
+          setSelectedTemplate(pendingTemplateRef.current);
+          setPendingTemplate(null);
+        }
+
+        resetAnalysisState("realtime");
+
+        const runCycle = async () => {
+          try {
+            if (!activeRecordingTaskRef.current) return;
+            await handleCaptureOnly();
+            await new Promise((resolve) => setTimeout(resolve, 300));
+            if (!activeRecordingTaskRef.current) return;
+
+            const modalityIssue = getActiveModalityIssue();
+            if (modalityIssue) {
+              console.warn("[AiWorkspace] Stopping auto-analysis due to model modality mismatch:", modalityIssue.message);
+              handleStopRecordingTask({ clearAssets: false, clearAnalysis: true });
+              return;
+            }
+
+            handleStartAnalysisOnly();
+          } catch (err) {
+            console.error("[AiWorkspace] Auto cycle execution failed:", err);
+          } finally {
+            cycleLaunchingRef.current = false;
+          }
+        };
+
+        runCycle();
+      } catch (err) {
+        cycleLaunchingRef.current = false;
+        cycleStartedAtRef.current = null;
+        console.error("[AiWorkspace] Reset or Cycle start failed:", err);
+      }
+    };
+
+    const updateTimer = () => {
       if (!activeRecordingTaskRef.current) return;
 
       const now = Date.now();
-      const elapsed = Math.max(0, now - startTime);
-
-      const nextSlot = Math.floor(elapsed / interval) + 1;
-      const targetTime = startTime + nextSlot * interval;
-      setNextTriggerTime(targetTime);
-
       const config = activeRecordingTask.config;
       const isWithinRange = isWithinRecordingTimeRange(config.timeRange, new Date(now));
+      const isBusy = cycleLaunchingRef.current || isCapturingRef.current || realtimeIsAnalyzingRef.current;
 
-      const diff = Math.max(0, Math.ceil((targetTime - now) / 1000));
-      setCountdown(isWithinRange ? diff : -1);
+      if (!isBusy) {
+        cycleStartedAtRef.current = null;
+      } else if (cycleStartedAtRef.current === null) {
+        cycleStartedAtRef.current = now;
+      }
 
-      const currentSlotTriggerTime = startTime + Math.floor(elapsed / interval) * interval;
+      if (!isWithinRange) {
+        deferredTriggerPendingRef.current = false;
+        deferredLaunchAtRef.current = null;
+        setCountdown(-1);
+        return;
+      }
 
-      if (currentSlotTriggerTime >= startTime && lastTriggeredTimeRef.current !== currentSlotTriggerTime) {
-        if (!isWithinRange) {
+      // 单轮超时保护：避免网络或接口异常卡死导致整个自动巡检永久阻塞
+      if (isBusy && cycleStartedAtRef.current !== null && now - cycleStartedAtRef.current >= roundTimeoutMs) {
+        console.warn(
+          `[AiWorkspace] Auto-analysis cycle timed out after ${Math.round(roundTimeoutMs / 1000)}s; resetting and starting next cycle.`,
+        );
+        cycleLaunchingRef.current = false;
+        cycleStartedAtRef.current = null;
+        deferredTriggerPendingRef.current = false;
+        deferredLaunchAtRef.current = null;
+        launchCycle(now);
+        return;
+      }
+
+      // 之前已到点但上一轮未结束：继续等待直至上一轮完成并归档，再短暂缓冲后进入下一轮
+      if (deferredTriggerPendingRef.current) {
+        if (isBusy) {
+          setCountdown(-2);
           return;
         }
-
-        lastTriggeredTimeRef.current = currentSlotTriggerTime;
-
-        try {
-          if (pendingTemplateRef.current) {
-            setSelectedTemplate(pendingTemplateRef.current);
-            setPendingTemplate(null);
-          }
-
-          resetAnalysisState();
-
-          const runCycle = async () => {
-            try {
-              if (!activeRecordingTaskRef.current) return;
-              await handleCaptureOnly();
-              await new Promise((resolve) => setTimeout(resolve, 300));
-              if (!activeRecordingTaskRef.current) return;
-
-              const modalityIssue = getActiveModalityIssue();
-              if (modalityIssue) {
-                console.warn("[AiWorkspace] Stopping auto-analysis due to model modality mismatch:", modalityIssue.message);
-                handleStopRecordingTask({ clearAssets: false, clearAnalysis: true });
-                return;
-              }
-
-              handleStartAnalysisOnly();
-            } catch (err) {
-              console.error("[AiWorkspace] Auto cycle execution failed:", err);
-            }
-          };
-
-          runCycle();
-        } catch (err) {
-          console.error("[AiWorkspace] Reset or Cycle start failed:", err);
+        if (deferredLaunchAtRef.current === null) {
+          deferredLaunchAtRef.current = now + DEFERRED_NEXT_CYCLE_DELAY_MS;
+          setNextTriggerTime(deferredLaunchAtRef.current);
+          setCountdown(Math.max(1, Math.ceil(DEFERRED_NEXT_CYCLE_DELAY_MS / 1000)));
+          return;
         }
+        if (now < deferredLaunchAtRef.current) {
+          setCountdown(Math.max(1, Math.ceil((deferredLaunchAtRef.current - now) / 1000)));
+          return;
+        }
+        launchCycle(now);
+        return;
       }
+
+      const targetTime = nextScheduledTriggerAtRef.current ?? now;
+      setNextTriggerTime(targetTime);
+
+      if (now >= targetTime) {
+        if (isBusy) {
+          // 到点顺延：保留当前未完成的分析任务直至其完成并写入归档
+          deferredTriggerPendingRef.current = true;
+          deferredLaunchAtRef.current = null;
+          setCountdown(-2);
+          return;
+        }
+        launchCycle(now);
+        return;
+      }
+
+      const diff = Math.max(0, Math.ceil((targetTime - now) / 1000));
+      setCountdown(diff);
     };
 
     const timer = setInterval(updateTimer, 500);
@@ -995,6 +1114,7 @@ export const AiAnalysisWorkspace: React.FC<AiAnalysisWorkspaceProps> = ({
 
         setOfflineAssets(restoredAssets);
       } else {
+        realtimeIsAnalyzingRef.current = false;
         setRealtimeState({
           isAnalyzing: false,
           trace: item.trace,

@@ -99,7 +99,7 @@ interface AgentAnalysisPanelProps {
   result: AgentAnalysisResult | null;
   activeRecordingTask: RecordingTask | null;
   onStartRecordingTask: () => void;
-  onStopRecordingTask: (options?: { clearAssets?: boolean; clearAnalysis?: boolean }) => void;
+  onStopRecordingTask: (options?: { clearAssets?: boolean; clearAnalysis?: boolean; keepRunningAnalysis?: boolean }) => void;
   onStartAnalysis?: () => void;
   captures: { id: string; image: string; rect: DOMRect | null }[];
   videos: { id: string; url: string; poster?: string; rect: DOMRect | null }[];
@@ -3392,7 +3392,11 @@ export const AgentAnalysisPanel = React.forwardRef<AgentAnalysisPanelHandle, Age
                 }`}>
                 <Zap className={`${isDesktopLayout ? "h-3.5 w-3.5" : "h-3 w-3"} shrink-0 ${countdown === -1 ? "fill-amber-500 text-amber-500 animate-pulse" : "fill-blue-500 text-blue-500 animate-pulse"}`} />
                 <span className="font-mono text-xs font-bold tabular-nums whitespace-nowrap">
-                  {countdown === -1 ? tr("非生效时段", "Off-Schedule") : formatCountdown(countdown)}
+                  {countdown === -1
+                    ? tr("非生效时段", "Off-Schedule")
+                    : countdown === -2
+                      ? tr("等待本轮完成", "Waiting...")
+                      : formatCountdown(countdown)}
                 </span>
               </div>
             )}
@@ -3928,19 +3932,6 @@ export const AgentAnalysisPanel = React.forwardRef<AgentAnalysisPanelHandle, Age
                     ? "radial-gradient(circle at 50% 42%, rgba(34, 211, 238, 0.16) 0%, rgba(37, 99, 235, 0.06) 38%, transparent 72%)"
                     : "radial-gradient(circle at 50% 42%, rgba(59, 130, 246, 0.18) 0%, rgba(99, 102, 241, 0.06) 38%, transparent 72%)",
                 }}
-              />
-
-              {/* 纵向激光扫描光带 */}
-              <motion.div
-                aria-hidden="true"
-                className="pointer-events-none absolute inset-x-0 h-16"
-                style={{
-                  background: isCapturing
-                    ? "linear-gradient(to bottom, transparent, rgba(34, 211, 238, 0.14), rgba(34, 211, 238, 0.03), transparent)"
-                    : "linear-gradient(to bottom, transparent, rgba(96, 165, 250, 0.14), rgba(96, 165, 250, 0.03), transparent)",
-                }}
-                animate={{ top: ["-18%", "108%"] }}
-                transition={{ duration: 2.8, repeat: Infinity, ease: "easeInOut" }}
               />
 
               {/* 四角 HUD 定位角标 */}

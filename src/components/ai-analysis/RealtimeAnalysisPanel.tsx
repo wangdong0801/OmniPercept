@@ -224,7 +224,7 @@ interface RealtimeAnalysisPanelProps {
   onStatusChange: (status: RealtimeStatus, error?: string | null) => void;
   onConnect: () => void;
   onSaveRecordingTask: (config: RecordingConfig) => void;
-  onStopRecordingTask: () => void;
+  onStopRecordingTask: (options?: { clearAssets?: boolean; clearAnalysis?: boolean; keepRunningAnalysis?: boolean }) => void;
   onManualCapture?: (image: string, rect: DOMRect | null) => void;
   onManualVideo?: (url: string, rect: DOMRect | null) => void;
   onManualAudio?: (url: string, rect: DOMRect | null) => void;
@@ -1463,16 +1463,6 @@ export const RealtimeAnalysisPanel = React.forwardRef<RealtimeAnalysisPanelHandl
                   onClick={handleToggleAutoAnalysis}
                   className="flex items-center gap-2.5 px-3 py-1.5 rounded-2xl border border-slate-800 bg-slate-950/60 backdrop-blur-sm cursor-pointer select-none hover:border-slate-700 transition-colors"
                 >
-                  {activeRecordingTask && countdown !== null && countdown !== undefined && (
-                    <div className="flex items-center gap-2 pr-2 mr-1 border-r border-slate-800">
-                      <div className="flex items-center gap-1.5">
-                        <Zap className="h-3 w-3 fill-blue-500 text-blue-500 animate-pulse" />
-                        <span className="font-mono text-xs font-black text-blue-400 tabular-nums">
-                          {countdown < 0 ? tr("时段外", "Paused") : `${countdown}s`}
-                        </span>
-                      </div>
-                    </div>
-                  )}
                   <span className="text-[10px] font-bold text-slate-400 uppercase tracking-wider">
                     {tr("自动分析", "Auto Scan")}
                   </span>
@@ -1555,14 +1545,6 @@ export const RealtimeAnalysisPanel = React.forwardRef<RealtimeAnalysisPanelHandl
                 onClick={handleToggleAutoAnalysis}
                 className="flex items-center gap-2 px-2.5 h-8 rounded-lg border border-slate-800/80 bg-slate-950/70 hover:border-slate-700 transition-colors cursor-pointer select-none"
               >
-                {activeRecordingTask && countdown !== null && countdown !== undefined && (
-                  <div className="flex items-center gap-1 pr-1.5 border-r border-slate-800">
-                    <Zap className="h-3 w-3 fill-blue-500 text-blue-500 animate-pulse" />
-                    <span className="font-mono text-[11px] font-bold text-blue-400 tabular-nums">
-                      {countdown < 0 ? tr("时段外", "Paused") : `${countdown}s`}
-                    </span>
-                  </div>
-                )}
                 <span className="text-[11px] font-medium text-slate-300">{tr("自动分析", "Auto Scan")}</span>
                 <div
                   className={`relative inline-flex h-4 w-7 items-center rounded-full transition-all pointer-events-none ${
@@ -1732,12 +1714,14 @@ export const RealtimeAnalysisPanel = React.forwardRef<RealtimeAnalysisPanelHandl
                           ? tr("非生效时段 · 自动分析待机中", "Off-Schedule · Auto Scan Paused")
                           : tr("正在自动分析", "Auto Analyzing")}
                       </span>
-                      {countdown !== null && countdown !== undefined && countdown >= 0 && (
+                      {countdown !== null && countdown !== undefined && (countdown >= 0 || countdown === -2) && (
                         <>
                           <span className="h-3.5 w-px bg-white/20" />
                           <span className="inline-flex items-center gap-1 font-mono text-xs font-extrabold text-cyan-300 tabular-nums whitespace-nowrap">
-                            <Zap className="h-3 w-3 fill-cyan-400 text-cyan-400" />
-                            {tr(`下次 ${countdown}s`, `Next ${countdown}s`)}
+                            <Zap className={`h-3 w-3 fill-cyan-400 text-cyan-400 ${countdown === -2 ? "animate-pulse" : ""}`} />
+                            {countdown === -2
+                              ? tr("等待本轮完成", "Waiting for round")
+                              : tr(`下次 ${countdown}s`, `Next ${countdown}s`)}
                           </span>
                         </>
                       )}
@@ -1835,11 +1819,11 @@ export const RealtimeAnalysisPanel = React.forwardRef<RealtimeAnalysisPanelHandl
                           ? tr("非生效时段 · 待机中", "Off-Schedule · Paused")
                           : tr("正在自动分析", "Auto Analyzing")}
                       </span>
-                      {countdown !== null && countdown !== undefined && countdown >= 0 && (
+                      {countdown !== null && countdown !== undefined && (countdown >= 0 || countdown === -2) && (
                         <>
                           <span className="h-3 w-px bg-white/20" />
                           <span className="font-mono text-[11px] font-extrabold text-cyan-300 tabular-nums whitespace-nowrap">
-                            {countdown}s
+                            {countdown === -2 ? tr("等待完成", "Waiting") : `${countdown}s`}
                           </span>
                         </>
                       )}
@@ -2156,8 +2140,10 @@ export const RealtimeAnalysisPanel = React.forwardRef<RealtimeAnalysisPanelHandl
                               <span className="text-slate-200 font-bold">{currentConfig.triggerInterval}s</span>
                             </div>
                             <div className="flex justify-between gap-1">
-                              <span className="text-slate-500 font-sans">{tr("画面质量:", "Quality:")}</span>
-                              <span className="text-slate-200 font-bold">{currentConfig.imageQuality || "HD"}</span>
+                              <span className="text-slate-500 font-sans">{tr("图片截取:", "Snapshot:")}</span>
+                              <span className="text-slate-200 font-bold">
+                                {currentConfig.imageCaptureEnabled ? tr("启用", "Enabled") : tr("已禁用", "Disabled")}
+                              </span>
                             </div>
                             <div className="flex justify-between gap-1 col-span-2">
                               <span className="text-slate-500 font-sans">{tr("生效日期:", "Active Dates:")}</span>
@@ -2320,16 +2306,16 @@ export const RealtimeAnalysisPanel = React.forwardRef<RealtimeAnalysisPanelHandl
                 <div className="p-6 space-y-5">
                   <div className="bg-slate-950/40 border border-slate-800/50 rounded-2xl p-4 space-y-3">
                     <p className="text-xs text-slate-300 leading-relaxed font-sans">
-                      {tr("当前有正在执行中的周期巡检，是否确定立即停止？", "An auto inspection loop is currently running. Stop it immediately?")}
+                      {tr("当前有正在执行中的周期巡检，是否确定关闭自动分析？", "An auto inspection loop is currently running. Turn off auto analysis?")}
                     </p>
                     <div className="space-y-2 pt-2 border-t border-slate-800/40">
                       <div className="flex items-start gap-2 text-[11px] text-slate-400">
                         <span className="text-red-500 font-bold">•</span>
-                        <span>{tr("停止后将不再自动收集监控切片及视频素材", "Automatic snapshot and video collection will stop")}</span>
+                        <span>{tr("关闭后将不再自动触发下一轮监控切片及视频素材采集", "No further automatic snapshot or video capture cycles will be triggered")}</span>
                       </div>
                       <div className="flex items-start gap-2 text-[11px] text-slate-400">
-                        <span className="text-red-500 font-bold">•</span>
-                        <span>{tr("后台自动循环触发的 AI 巡检分析任务将立即终止", "Background AI inspection tasks will terminate immediately")}</span>
+                        <span className="text-emerald-400 font-bold">•</span>
+                        <span>{tr("当前正在分析中的任务将保留并继续处理完成，不会清空工作区", "Any analysis currently in progress will continue to finish without clearing the workspace")}</span>
                       </div>
                     </div>
                   </div>
@@ -2346,7 +2332,7 @@ export const RealtimeAnalysisPanel = React.forwardRef<RealtimeAnalysisPanelHandl
                     <button
                       type="button"
                       onClick={() => {
-                        onStopRecordingTask();
+                        onStopRecordingTask({ clearAssets: false, clearAnalysis: false, keepRunningAnalysis: true });
                         setShowDisableConfirm(false);
                       }}
                       className="flex-[1.4] rounded-xl bg-gradient-to-r from-red-600 to-rose-600 hover:from-red-500 hover:to-rose-500 py-2.5 text-xs font-bold text-white shadow-[0_4px_15px_rgba(239,68,68,0.25)] transition-all cursor-pointer"
@@ -2441,7 +2427,7 @@ export const RealtimeAnalysisPanel = React.forwardRef<RealtimeAnalysisPanelHandl
           isOpen={showRecordingModal}
           onClose={() => setShowRecordingModal(false)}
           onSave={onSaveRecordingTask}
-          onStop={onStopRecordingTask}
+          onStop={() => onStopRecordingTask({ clearAssets: false, clearAnalysis: false, keepRunningAnalysis: true })}
           isActive={!!activeRecordingTask}
           initialConfig={activeRecordingTask?.config}
         />

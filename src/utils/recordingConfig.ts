@@ -36,9 +36,7 @@ export function createDefaultRecordingConfig(now: Date = new Date()): RecordingC
     videoEnabled: true,
     duration: 5,
     audioEnabled: false,
-    audioBitrate: 128,
     imageCaptureEnabled: false,
-    imageQuality: "HD",
     triggerInterval: 30,
     timeRange: {
       startDate: formatLocalDate(now),
@@ -136,23 +134,12 @@ export function normalizeRecordingConfig(
     wasNormalized = true;
   }
 
-  const audioBitrate: 128 | 256 | 320 =
-    raw.audioBitrate === 128 || raw.audioBitrate === 256 || raw.audioBitrate === 320
-      ? raw.audioBitrate
-      : defaults.audioBitrate;
-  const imageQuality: "SD" | "HD" | "Ultra-HD" =
-    raw.imageQuality === "SD" || raw.imageQuality === "HD" || raw.imageQuality === "Ultra-HD"
-      ? raw.imageQuality
-      : defaults.imageQuality;
-
   return {
     config: {
       videoEnabled,
       duration,
       audioEnabled,
-      audioBitrate,
       imageCaptureEnabled,
-      imageQuality,
       triggerInterval,
       timeRange: {
         startDate,
