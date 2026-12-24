@@ -42,7 +42,7 @@ type RealtimeStatus = "idle" | "connecting" | "ready" | "error";
 const STORAGE_KEY = "ai_analysis_stream_config";
 const ACTIVE_TASK_KEY = "active_recording_task";
 const AUTO_CYCLE_MIN_TIMEOUT_MS = 120_000;
-const DEFERRED_NEXT_CYCLE_DELAY_MS = 1500;
+const DEFERRED_NEXT_CYCLE_DELAY_MS = 2000;
 
 const getPreferredTemplate = (templates: AgentTemplate[], mode: "offline" | "realtime") =>
   templates.find((template) => template.supportedModes.includes(mode)) || templates[0];
@@ -248,6 +248,7 @@ export const AiAnalysisWorkspace: React.FC<AiAnalysisWorkspaceProps> = ({
     audios: [] as { id: string; url: string; rect: DOMRect | null }[],
   });
   const realtimeIsAnalyzingRef = useRef(false);
+  const realtimeIsRenderingRef = useRef(false);
   useEffect(() => {
     realtimeIsAnalyzingRef.current = realtimeState.isAnalyzing;
   }, [realtimeState.isAnalyzing]);
@@ -415,6 +416,7 @@ export const AiAnalysisWorkspace: React.FC<AiAnalysisWorkspaceProps> = ({
         }
       } else {
         realtimeIsAnalyzingRef.current = false;
+        realtimeIsRenderingRef.current = false;
         setRealtimeState((prev) => ({
           isAnalyzing: false,
           trace: shouldClearAnalysis ? null : prev.trace,
@@ -862,7 +864,11 @@ export const AiAnalysisWorkspace: React.FC<AiAnalysisWorkspaceProps> = ({
       const now = Date.now();
       const config = activeRecordingTask.config;
       const isWithinRange = isWithinRecordingTimeRange(config.timeRange, new Date(now));
-      const isBusy = cycleLaunchingRef.current || isCapturingRef.current || realtimeIsAnalyzingRef.current;
+      const isBusy =
+        cycleLaunchingRef.current ||
+        isCapturingRef.current ||
+        realtimeIsAnalyzingRef.current ||
+        realtimeIsRenderingRef.current;
 
       if (!isBusy) {
         cycleStartedAtRef.current = null;
@@ -1115,6 +1121,7 @@ export const AiAnalysisWorkspace: React.FC<AiAnalysisWorkspaceProps> = ({
         setOfflineAssets(restoredAssets);
       } else {
         realtimeIsAnalyzingRef.current = false;
+        realtimeIsRenderingRef.current = false;
         setRealtimeState({
           isAnalyzing: false,
           trace: item.trace,
@@ -1192,10 +1199,19 @@ export const AiAnalysisWorkspace: React.FC<AiAnalysisWorkspaceProps> = ({
 
   const handleSimulationError = useCallback(
     (mode: AiWorkspaceTab) => {
+      if (mode === "realtime") {
+        realtimeIsRenderingRef.current = false;
+      }
       updateCurrentIsAnalyzing(false, mode);
     },
     [updateCurrentIsAnalyzing],
   );
+
+  const handleConclusionRenderingChange = useCallback((rendering: boolean, mode: AiWorkspaceTab) => {
+    if (mode === "realtime") {
+      realtimeIsRenderingRef.current = rendering;
+    }
+  }, []);
 
   // 支持从「历史归档」页面一键回填记录到工作台
   useEffect(() => {
@@ -1308,6 +1324,7 @@ export const AiAnalysisWorkspace: React.FC<AiAnalysisWorkspaceProps> = ({
       countdown={countdown}
       onSimulationComplete={handleSimulationComplete}
       onSimulationError={handleSimulationError}
+      onConclusionRenderingChange={handleConclusionRenderingChange}
       history={history.slice(0, MAX_HISTORY_LENGTH)}
       totalArchiveCount={history.length}
       onRestoreHistory={handleRestoreHistory}

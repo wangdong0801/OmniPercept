@@ -111,6 +111,7 @@ interface AgentAnalysisPanelProps {
   countdown?: number | null;
   onSimulationComplete?: (result: AgentAnalysisResult, trace: AgentAnalysisTrace, dynamicThinkingLogs?: string[]) => void;
   onSimulationError?: (mode: AiWorkspaceTab) => void;
+  onConclusionRenderingChange?: (rendering: boolean, mode: AiWorkspaceTab) => void;
   history?: AnalysisHistoryItem[];
   totalArchiveCount?: number;
   onRestoreHistory?: (item: AnalysisHistoryItem) => void;
@@ -154,33 +155,57 @@ const TypewriterText: React.FC<{
 }> = ({ text, speed = 20, delay = 0, onComplete, className, skip = false }) => {
   const [displayedText, setDisplayedText] = useState(skip ? text : "");
   const [started, setStarted] = useState(skip);
+  const onCompleteRef = useRef(onComplete);
+  const completedTextRef = useRef<string | null>(null);
 
   useEffect(() => {
+    onCompleteRef.current = onComplete;
+  }, [onComplete]);
+
+  useEffect(() => {
+    completedTextRef.current = null;
     if (skip) {
       setDisplayedText(text);
       setStarted(true);
-      onComplete?.();
+      completedTextRef.current = text;
+      onCompleteRef.current?.();
       return;
     }
-    const timeout = setTimeout(() => setStarted(true), delay);
-    return () => clearTimeout(timeout);
-  }, [delay, skip, text, onComplete]);
+    setStarted(delay <= 0);
+    if (delay > 0) {
+      const timeout = setTimeout(() => setStarted(true), delay);
+      return () => clearTimeout(timeout);
+    }
+  }, [delay, skip, text]);
 
   useEffect(() => {
-    if (skip || !started || !text) return;
+    if (skip || !started) return;
 
-    let index = text.startsWith(displayedText) ? displayedText.length : 0;
+    if (!text) {
+      setDisplayedText("");
+      if (completedTextRef.current !== text) {
+        completedTextRef.current = text;
+        onCompleteRef.current?.();
+      }
+      return;
+    }
+
+    let index = 0;
+    setDisplayedText("");
     const timer = setInterval(() => {
       if (index >= text.length) {
         clearInterval(timer);
-        onComplete?.();
+        if (completedTextRef.current !== text) {
+          completedTextRef.current = text;
+          onCompleteRef.current?.();
+        }
         return;
       }
-      setDisplayedText(text.slice(0, index + 1));
       index++;
+      setDisplayedText(text.slice(0, index));
     }, speed);
     return () => clearInterval(timer);
-  }, [text, speed, onComplete, started, skip, displayedText]);
+  }, [text, speed, started, skip]);
 
   return <span className={`whitespace-pre-wrap ${className || ""}`}>{displayedText}</span>;
 };
@@ -967,6 +992,7 @@ export const AgentAnalysisPanel = React.forwardRef<AgentAnalysisPanelHandle, Age
     countdown,
     onSimulationComplete,
     onSimulationError,
+    onConclusionRenderingChange,
     history = [],
     totalArchiveCount,
     onRestoreHistory,
@@ -1058,6 +1084,15 @@ export const AgentAnalysisPanel = React.forwardRef<AgentAnalysisPanelHandle, Age
   useEffect(() => {
     onSimulationErrorRef.current = onSimulationError;
   }, [onSimulationError]);
+  const onConclusionRenderingChangeRef = useRef(onConclusionRenderingChange);
+  useEffect(() => {
+    onConclusionRenderingChangeRef.current = onConclusionRenderingChange;
+  }, [onConclusionRenderingChange]);
+  const lastReportedRenderingRef = useRef<boolean>(false);
+  const reportConclusionRendering = React.useCallback((rendering: boolean, mode: AiWorkspaceTab) => {
+    lastReportedRenderingRef.current = rendering;
+    onConclusionRenderingChangeRef.current?.(rendering, mode);
+  }, []);
   const activeTabRef = useRef<AiWorkspaceTab>(activeTab);
   useEffect(() => {
     activeTabRef.current = activeTab;
@@ -1123,12 +1158,21 @@ export const AgentAnalysisPanel = React.forwardRef<AgentAnalysisPanelHandle, Age
   const [typedResourcesCount, setTypedResourcesCount] = useState<number>(0);
   const [typedRecsCount, setTypedRecsCount] = useState<number>(0);
   const [shouldTypeResult, setShouldTypeResult] = useState<boolean>(false);
+  const [dynamicTextTyped, setDynamicTextTyped] = useState<boolean>(true);
 
   const resetConclusionTyping = (fresh: boolean) => {
     setConclusionPhase(fresh ? 0 : 99);
     setTypedResourcesCount(fresh ? 0 : 999);
     setTypedRecsCount(fresh ? 0 : 999);
     setShouldTypeResult(fresh);
+    setDynamicTextTyped(!fresh);
+  };
+
+  const willTypewriteConclusion = (res?: AgentAnalysisResult | null, hasDynamicText?: boolean) => {
+    if (hasDynamicText) return true;
+    if (!res) return false;
+    if (selectedTemplate.id.startsWith("dezhou-6s-") && res.sixSData) return false;
+    return true;
   };
 
   // --- 状态更新帮助函数 ---
@@ -1426,6 +1470,41 @@ export const AgentAnalysisPanel = React.forwardRef<AgentAnalysisPanelHandle, Age
   }, [conclusionPhase, typedResourcesCount, result, showFinalResult]);
 
   useEffect(() => {
+    if (showFinalResult && result && conclusionPhase === 3) {
+      if (!result.recommendations || result.recommendations.length === 0 || typedRecsCount >= result.recommendations.length) {
+        setConclusionPhase(4);
+      }
+    }
+  }, [conclusionPhase, typedRecsCount, result, showFinalResult]);
+
+  const isConclusionRendering = useMemo(() => {
+    if (!showFinalResult || isHistoryRestored) return false;
+    if (dynamicResultText) {
+      return !dynamicTextTyped;
+    }
+    if (!result) return false;
+    if (selectedTemplate.id.startsWith("dezhou-6s-") && result.sixSData) {
+      return false;
+    }
+    return actualShouldTypeResult && conclusionPhase < 4;
+  }, [
+    showFinalResult,
+    isHistoryRestored,
+    dynamicResultText,
+    dynamicTextTyped,
+    result,
+    selectedTemplate.id,
+    actualShouldTypeResult,
+    conclusionPhase,
+  ]);
+
+  useEffect(() => {
+    if (lastReportedRenderingRef.current !== isConclusionRendering) {
+      reportConclusionRendering(isConclusionRendering, activeTab);
+    }
+  }, [isConclusionRendering, activeTab, showFinalResult, result, dynamicResultText, reportConclusionRendering]);
+
+  useEffect(() => {
     if (!isAnalyzing && trace?.id && !shouldTypeResult) {
       resetConclusionTyping(false);
     }
@@ -1695,6 +1774,7 @@ export const AgentAnalysisPanel = React.forwardRef<AgentAnalysisPanelHandle, Age
     setShowFullscreen(null);
     setShowVideoModal(null);
     setShowAudioModal(null);
+    reportConclusionRendering(false, targetMode);
   };
 
   // --- 真实接口调用逻辑 ---
@@ -1803,6 +1883,9 @@ export const AgentAnalysisPanel = React.forwardRef<AgentAnalysisPanelHandle, Age
             result: currentResult,
             showFinalResult: true,
           }, targetMode);
+          if (willTypewriteConclusion(currentResult, true)) {
+            reportConclusionRendering(true, targetMode);
+          }
           if (onSimulationCompleteRef.current && finalTraceData) {
             onSimulationCompleteRef.current(currentResult, finalTraceData);
           }
@@ -2151,6 +2234,9 @@ export const AgentAnalysisPanel = React.forwardRef<AgentAnalysisPanelHandle, Age
             result: currentResult,
             showFinalResult: true,
           }, targetMode);
+          if (willTypewriteConclusion(currentResult, false)) {
+            reportConclusionRendering(true, targetMode);
+          }
           if (onSimulationCompleteRef.current && finalTraceData) {
             onSimulationCompleteRef.current(currentResult, finalTraceData);
           }
@@ -2882,6 +2968,9 @@ export const AgentAnalysisPanel = React.forwardRef<AgentAnalysisPanelHandle, Age
             result: currentResult,
             showFinalResult: true,
           }, targetMode);
+          if (willTypewriteConclusion(currentResult, false)) {
+            reportConclusionRendering(true, targetMode);
+          }
           if (onSimulationCompleteRef.current && finalTraceData) {
             onSimulationCompleteRef.current(currentResult, finalTraceData, reasoningContent ? [reasoningContent] : undefined);
           }
@@ -3257,6 +3346,9 @@ export const AgentAnalysisPanel = React.forwardRef<AgentAnalysisPanelHandle, Age
           result: scenario.result,
           showFinalResult: true,
         }, targetMode);
+        if (willTypewriteConclusion(scenario.result, false)) {
+          reportConclusionRendering(true, targetMode);
+        }
 
         if (onSimulationCompleteRef.current && scenario.result) {
           const finalTrace: AgentAnalysisTrace = {
@@ -4550,7 +4642,12 @@ export const AgentAnalysisPanel = React.forwardRef<AgentAnalysisPanelHandle, Age
                     {displayDynamicResultText ? (
                       <div className="prose prose-invert max-w-none">
                         <div className="text-xs leading-relaxed text-slate-200 font-sans">
-                          <TypewriterText text={displayDynamicResultText} speed={10} skip={isHistoryRestored} />
+                          <TypewriterText
+                            text={displayDynamicResultText}
+                            speed={10}
+                            skip={isHistoryRestored}
+                            onComplete={() => setDynamicTextTyped(true)}
+                          />
                         </div>
                       </div>
                     ) : result ? (
